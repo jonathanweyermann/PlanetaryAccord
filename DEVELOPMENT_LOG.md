@@ -172,3 +172,23 @@ The game was played in the browser pane at `http://localhost:8000/?seed=22204131
 - Verify control groups in the browser, and check whether Ctrl+digit reaches the page in the app's pane.
 - The alien hives from commit 0e8071b have no log entry or playtest notes.
 - The weaknesses listed under Iteration 6 still stand.
+
+## 2026-11-29 — Iteration 8: armies regroup before advancing
+
+### Change
+- AI armies that decide to advance on an enemy, with no intruders to repel and no fight already under way, now gather at their centre of mass before marching. Stragglers more than 7 units from the centre get a muster move order that holds for up to 20s, and the colony status reads "Regrouping the army before advancing". Previously, units set off from scattered patrol posts and arrived one by one.
+
+### Evidence (headless sim: two AI factions forced into war after 25 min, one given a conquest target)
+- **Seed 3921109754, before:** the attacker went from 26 units to 5 within a minute and the defender lost about 1 unit.
+- **Seed 3921109754, after:** the first assault traded evenly, attacker 26 → 15 and defender 24 → 10. A second wave took the attacker to 7 and the defender to 12.
+- **Seed 12345:** identical before and after, because the muster condition never triggered there.
+- 76/76 tests pass.
+- **Not verified in the browser:** this was an AI-only change, so it wasn't watched in-game.
+
+### Notes
+- Uncommitted citadel work from another session (`citadel.mjs` plus edits across several files) was left untouched. Only the muster hunk of `world.mjs` was committed.
+
+### Remaining weaknesses
+- Defenders still sortie up to 22 units out rather than holding near their towers.
+- On seed 12345 the attacker still loses about 18 units for 7 kills, so a tower-defended colony is very hard to crack.
+- Control groups (Iteration 7) are still unverified in the browser.

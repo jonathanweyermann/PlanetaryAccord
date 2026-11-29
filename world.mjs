@@ -2019,6 +2019,20 @@ function planRecruits(colony, rates, underThreat) {
   if (!queueUnit(colony, trainee, 1, facility)) colony.lastAction = `Training ${UNITS[trainee].name}`;
 }
 
+const MUSTER_RADIUS = 7;
+
+// Gathers a scattered army at its centre of mass; returns true while units are still regrouping.
+function musterArmy(colony, units) {
+  if (colony.units.some((unit) => unit.order?.muster > colony.time)) return true;
+  const centre = { x: units.reduce((sum, unit) => sum + unit.x, 0) / units.length,
+    z: units.reduce((sum, unit) => sum + unit.z, 0) / units.length };
+  const stragglers = units.filter((unit) => distance(unit, centre) > MUSTER_RADIUS);
+  if (!stragglers.length || colony.world.navigation.intersects(centre, centre, 1)) return false;
+  for (const unit of stragglers) setUnitOrder(unit, { kind: 'move', ...centre, muster: colony.time + 20 });
+  colony.lastAction = 'Regrouping the army before advancing';
+  return true;
+}
+
 function planMilitary(colony) {
   const { diplomacy, country, world } = colony;
   const combat = colony.units.filter(isMilitary);
@@ -2033,6 +2047,9 @@ function planMilitary(colony) {
     const outnumber = fieldStrength(colony) > fieldStrength(other) * (1.35 - colony.personality.aggression * 0.4);
     const canAdvance = colony.conquestTarget === other.country
       || (outnumber && (colony.personality.aggression > 0.6 || combat.some((unit) => territoryOwner(world, unit) === other.country)));
+    // An advancing army regroups first so it arrives together instead of strung out and beaten piecemeal.
+    if (canAdvance && !intruders.length && available.length >= 3
+      && !combat.some((unit) => unit.order?.kind === 'attack') && musterArmy(colony, available)) return;
     for (const unit of available) {
       const target = targets.reduce((nearest, enemy) => !nearest || distance(unit, enemy) < distance(unit, nearest) ? enemy : nearest, null);
       if (!target || (!canAdvance && !intruders.length && distance(unit, target) > 22)
