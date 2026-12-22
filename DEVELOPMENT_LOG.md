@@ -192,3 +192,32 @@ The game was played in the browser pane at `http://localhost:8000/?seed=22204131
 - Defenders still sortie up to 22 units out rather than holding near their towers.
 - On seed 12345 the attacker still loses about 18 units for 7 kills, so a tower-defended colony is very hard to crack.
 - Control groups (Iteration 7) are still unverified in the browser.
+
+## 2026-12-22 — Graphics and gameplay round, measured against other RTS games
+
+The gaps compared with other RTS games were: no attack-move or stances, no veterancy, flat lighting, no win screen, no saves, nothing to fight over in the middle of the map, and rivals that often stood still.
+
+### Graphics
+- Cast shadows, drifting cloud shade, faction colours on units, and a slow colour-only day cycle (15 minutes of game time).
+- Pooled battle effects (`fx.mjs`): muzzle flashes, shells, explosions, smoke, scorch marks. Turret recoil, walking motion, smoothed movement and turning.
+- New water: wave slopes with sun glitter, rolling surf, visible seabed, wet sand.
+
+### Gameplay
+- Attack-move (F or Ctrl+right-click), patrol (Z), hold (G), stop (X), select army (Q), jump to alert (J), idle worker (.), formations, smarter targeting, splash damage.
+- Veterancy, five combat upgrades, conquest and accord victories, match report, Relaxed/Standard/Hard.
+- Save and load (`save.mjs`): F8 saves, F9 loads, autosave every three minutes, stored in IndexedDB. A save holds only the differences from a fresh game with the same seed, about 0.5 MB, so changing world generation makes older saves unloadable (they are refused with a message).
+- Frontier Relays pay 0.45 metal and 0.45 energy per second. Rivals claim them, and enemy troops can knock them out in a war.
+
+### AI and pathfinding
+- The route search stopped at 7,500 tiles and reported "no way" for routes that existed, even on the default seed. The limit is now 24,000, with an early exit when water separates the two points.
+- Failed searches back off, and AI colonies drop goals they cannot reach. Before, one rover retried the same deposit 204 times in 5.5 minutes.
+- AI armies check a front once for the whole army, march around neutral countries, fall back when beaten and finish wars they have clearly won. AI colonies can build shipyards and send fleets.
+- Simulating 5.5 minutes of seed 3921109754 took 36.0 s before these changes and 7.2 s after the first of them.
+
+### Verified
+- `node --test`: all suites pass, including the new `combat.test.mjs` and `save.test.mjs`. A restored 11-minute game plays on identically to the original on three seeds.
+- Seen in the browser: shadows, faction colours, battle effects, water, day cycle, F8/F9, control groups, combat hotkeys apart from J, relay income, both victory dialogs.
+
+### Known limits
+- Command usually stands too far inland for ship guns, so an island rival's fleet can only hit coastal structures. There are no transports.
+- Not checked in play: turret recoil, walking motion and smoothed turning (the pane was hidden and drew about one frame a second), sounds, the J key, an AI fleet in a full match, and frame rate on a visible screen.

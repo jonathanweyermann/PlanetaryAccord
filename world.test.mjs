@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import { Navigation, pointSegmentDistance } from './navigation.mjs';
 import { LANDING_CLEARANCE, SECTOR_SIZE } from './planet.mjs';
 import { attackBorderPoint, attackBorderWeight } from './territory.mjs';
+import { CITADEL_FLOOR, CITADEL_SHIELD_OFFSET, CITADEL_WALK, citadelSurface } from './citadel.mjs';
 import {
-  ALIENS, BIOMES, BUILDINGS, BUILDING_LANE, MAP_DEPTH, MAP_MIN_X, MAP_MIN_Z, MAP_WIDTH, UNITS, UNIT_REMAINS_LIFETIME, WALL_LENGTH, addUnit, aimedWallSite, assistConstruction, availableConstructionDeposits, buildingFootprint, buildingSite, createFog, createGame, distance,
-  isBlueprint, maxBuildingHealth, orderBuilding, orderFactionAttack, orderHarvestPatrol, orderRoverAssist, productionDetails, queueTraining, removeBuilding, setConverterRecipe, setRallyPoint, setUnitOrder,
+  ALIENS, BIOMES, BUILDINGS, BUILDING_LANE, CITADEL_SHIELD, MAP_DEPTH, MAP_MAX_X, MAP_MIN_X, MAP_MIN_Z, MAP_WIDTH, UNITS, UNIT_REMAINS_LIFETIME, WALL_LENGTH, addUnit, aimedWallSite, assistConstruction, availableConstructionDeposits, buildingFootprint, buildingSite, createFog, createGame, distance,
+  constructionMetalCommitted, isBlueprint, maxBuildingHealth, orderBuilding, orderCitadelShield, orderFactionAttack, orderHarvestPatrol, orderRoverAssist, productionDetails, queueTraining, removeBuilding, setConverterRecipe, setRallyPoint, setUnitOrder,
   territoryOwner, unitClearance, unitHitRadius, updateFog, updateGame, wallStrokeSites,
 } from './world.mjs';
 
@@ -458,6 +459,298 @@ test('projected production can fund a building whose upfront cost exceeds the st
   assert.equal(solar.progress, 1);
   assert(game.world.navigation.intersects(solar, solar));
   closeTo(game.resources.biomass, 0);
+});
+
+test('the Tier 3 test start boosts only the local colony', () => {
+  const options = { gatherables: [], factions: [
+    { id: 'a', home: point(0, 0), controller: 'human' },
+    { id: 'b', home: point(47, 0), controller: 'ai' },
+  ] };
+  const normal = createGame(14, options);
+  const boosted = createGame(14, { ...options, testTier3: true });
+  const [command] = boosted.buildings;
+  assert.equal(normal.buildings[0].tier, 1);
+  assert.equal(command.tier, 3);
+  assert.equal(command.health, maxBuildingHealth(command));
+  assert(Object.values(boosted.resources).every((stock) => stock === 10_000));
+  assert.equal(boosted.factions.get('b').buildings[0].tier, 1);
+  assert.deepEqual(boosted.factions.get('b').resources, normal.factions.get('b').resources);
+});
+
+test('the extra starting metal funds both a mine and a rover without training taking the mine budget', () => {
+  const game = createGame(3769694225, { gatherables: [] });
+  game.hostiles.length = 0;
+  const startingMetal = game.resources.metal;
+  assert.equal(startingMetal, 165);
+  const [command] = game.buildings;
+  const [builder] = rovers(game);
+  const deposit = game.world.deposits.find(({ id }) => id === 'iron-near');
+  game.resources.metal = 65;
+  assert.equal(orderBuilding(game, 'mine', deposit, [builder]), null);
+  const mine = game.buildings.at(-1);
+  assert(isBlueprint(mine));
+  assert.match(queueTraining(game, 'rover', 1, [command]).error, /committed to construction/);
+  assert.equal(game.resources.metal, 65);
+  assert.equal(game.queue.length, 0);
+
+  game.resources.metal = startingMetal;
+  assert.equal(queueTraining(game, 'rover', 1, [command]).count, 1);
+  tick(game, 45);
+  assert.equal(mine.progress, 1);
+  assert.equal(rovers(game).length, 4);
+  assert.equal(constructionMetalCommitted(game), 0);
+});
+
+test('training protects remaining metal for active and shift-queued sites, counted once per building', () => {
+  const game = fixture();
+  const [command] = game.buildings;
+  const [builder, assistant] = rovers(game);
+  const site = point(10, -6);
+  assert.equal(orderBuilding(game, 'farm', site, [builder]), null);
+  const farm = game.buildings.at(-1);
+  assert.equal(assistConstruction(game, farm, [assistant]), null);
+  assert.equal(orderBuilding(game, 'solar', point(16, -5), [builder], true), null);
+  const solar = game.buildings.at(-1);
+  Object.assign(builder, point(7.62, -6));
+  tick(game, 1);
+  assert(farm.paidProgress > 0 && farm.paidProgress < 1);
+  assert(isBlueprint(solar));
+  const farmMetal = BUILDINGS.farm.cost.metal * (1 - farm.paidProgress);
+  const committed = farmMetal + BUILDINGS.solar.cost.metal;
+  closeTo(constructionMetalCommitted(game), committed);
+  game.resources.metal = committed + UNITS.rover.cost.metal * 2;
+  assert.equal(queueTraining(game, 'rover', 3, [command]).count, 2);
+  closeTo(game.resources.metal, committed);
+  assert.match(queueTraining(game, 'rover', 1, [command]).error, /committed to construction/);
+  assert.equal(removeBuilding(game, solar, 'cancel'), null);
+  closeTo(constructionMetalCommitted(game), farmMetal);
+  assert.equal(queueTraining(game, 'rover', 1, [command]).count, 1);
+});
+
+function citadelFixture(gatherables = [], ridges = []) {
+  const game = fixture(gatherables);
+  game.buildings[0].tier = 3;
+  const navigation = new Navigation(game.world.navigation.bounds, ridges);
+  game.world.navigation = navigation;
+  for (const { buildings: [command] } of game.factions.values()) navigation.addStructure(command, buildingFootprint(command));
+  for (const tree of gatherables.filter(({ kind }) => kind === 'tree')) {
+    navigation.addStructure(tree, { a: tree, b: tree, kind: 'tree', radius: tree.radius, entity: tree });
+  }
+  return game;
+}
+
+test('a Citadel preserves enclosed buildings and relocates structures in its wall footprint', () => {
+  const game = citadelFixture();
+  const center = point(-12, 0);
+  const [builder] = rovers(game);
+  for (const resource of Object.keys(game.resources)) game.resources[resource] = 7000;
+  assert.equal(orderBuilding(game, 'farm', point(-9, 8), [builder], true), null);
+  const farm = game.buildings.at(-1);
+  completeFixtureBuilding(game, farm);
+  setUnitOrder(builder, null);
+  assert.equal(orderBuilding(game, 'solar', point(12.1, -5), [builder], true), null);
+  const solar = game.buildings.at(-1);
+  completeFixtureBuilding(game, solar);
+  setUnitOrder(builder, null);
+  const oldSolar = point(solar.x, solar.z);
+  const soldier = addUnit(game, 'infantry', 14.35, 0);
+  assert.equal(buildingSite(game, 'citadel', center).error, undefined);
+  assert.equal(orderBuilding(game, 'citadel', center, [builder]), null);
+  const citadel = game.buildings.at(-1);
+  const neighbour = game.factions.get('b');
+  neighbour.buildings[0].tier = 3;
+  assert.match(buildingSite(neighbour, 'citadel', point(42, 0)).error, /overlaps another Frontier Citadel/);
+  assert.equal(buildingSite(neighbour, 'citadel', point(47, 0)).error, undefined);
+  assert.equal(game.world.earthworks.length, 0);
+  assert.deepEqual(point(solar.x, solar.z), oldSolar);
+  tick(game, 0.05);
+  assert(citadel.progress > 0 && citadel.progress < 1);
+  assert.deepEqual(point(farm.x, farm.z), point(-9, 8));
+  assert.equal(farm.progress, 1);
+  assert.equal(solar.progress, 1);
+  assert.equal(solar.health, maxBuildingHealth(solar));
+  assert.notDeepEqual(point(solar.x, solar.z), oldSolar);
+  assert(distance(soldier, point(14.35, 0)) > 1);
+  assert(!game.world.navigation.intersects(soldier, soldier, unitClearance('infantry')));
+  assert(game.world.navigation.intersects(solar, solar, 0, (shape) => shape.entity === solar));
+  assert.equal(removeBuilding(game, citadel, 'cancel'), null);
+  assert.equal(buildingSite(game, 'citadel', center).error, undefined);
+  assert.equal(game.world.earthworks.length, 1);
+});
+
+test('funded Citadel earthworks clear forests and cut ridges from the courtyard and gate across borders', () => {
+  const center = point(25, 0);
+  const tree = { ...point(28, 8), kind: 'tree', type: 'biomass', id: 'citadel-tree', radius: 0.62, surface: 10 };
+  const rock = { ...point(25, 28), kind: 'rock', type: 'metal', id: 'citadel-rock', radius: 0.45, surface: 10 };
+  const outer = { ...tree, ...point(64, 18), id: 'outer-tree' };
+  const ridges = [0, 27].map((z) => ({ kind: 'ridge', a: point(-60, z), b: point(100, z), radius: 1.7 }));
+  const game = citadelFixture([tree, rock, outer], ridges);
+  const [builder] = rovers(game);
+  const { world } = game;
+  const gateOutside = point(center.x, 32), gateInside = point(center.x, 18);
+  const clearRoute = () => world.navigation.clearLine(gateOutside, gateInside, unitClearance('vanguard'));
+  assert.equal(territoryOwner(world, center), 'b');
+  assert.match(buildingSite(game, 'solar', point(29, 14)).error, /at war/);
+  assert.equal(buildingSite(game, 'citadel', center).error, undefined);
+  assert.equal(buildingSite(game, 'citadel', point(80, 0)).error, undefined);
+  assert.match(buildingSite(game, 'citadel', point(MAP_MAX_X - 5, 0)).error, /entire Citadel/);
+  assert.equal(clearRoute(), false);
+  for (const resource of Object.keys(game.resources)) game.resources[resource] = 0;
+  assert.equal(orderBuilding(game, 'citadel', center, [builder], true), null);
+  const citadel = game.buildings.at(-1);
+  Object.assign(builder, point(-4, 7));
+  tick(game, 0.5);
+  assert(isBlueprint(citadel));
+  assert.equal(world.earthworks.length, 0);
+  assert.equal(tree.surface, 10);
+
+  for (const resource of Object.keys(game.resources)) game.resources[resource] = 9000;
+  tick(game, 0.5);
+  assert(citadel.progress > 0);
+  assert.equal(world.earthworks.length, 1);
+  assert.equal(tree.surface, 0);
+  assert.equal(rock.surface, 0);
+  assert.equal(outer.surface, 10);
+  assert(world.harvestedGatherables.includes(tree) && world.harvestedGatherables.includes(rock));
+  closeTo(world.elevation(24, 0), citadel.baseHeight - 0.06);
+  closeTo(world.elevation(36, 4), citadel.baseHeight - 0.06);
+  assert(clearRoute());
+  assert(!world.navigation.clearLine(point(70, 32), point(70, 18), unitClearance('vanguard')));
+  assert(world.navigation.clearShot(point(23, 7), point(23, -8)));
+  tick(game, BUILDINGS.citadel.time + 12);
+  assert.equal(citadel.progress, 1);
+  assert.equal(buildingSite(game, 'solar', point(29, 14)).error, undefined);
+  assert(clearRoute());
+});
+
+function buildFixtureCitadel() {
+  const game = citadelFixture();
+  const [builder] = rovers(game);
+  const center = point(-12, 0);
+  for (const resource of Object.keys(game.resources)) game.resources[resource] = 7000;
+  assert.equal(orderBuilding(game, 'citadel', center, [builder]), null);
+  const citadel = game.buildings.at(-1);
+  Object.assign(builder, point(center.x-26.35+1.64, 1));
+  updateGame(game, BUILDINGS.citadel.time + 1);
+  assert.equal(citadel.progress, 1);
+  return { game, citadel, center };
+}
+
+test('a completed Citadel keeps the courtyard buildable and routes tanks through its gate and infantry up its stairs', () => {
+  const { game, citadel, center } = buildFixtureCitadel();
+  const { foot, top } = citadel.citadel.stairs[0];
+  assert.equal(citadelSurface(game.world, game.buildings[0]), citadel.baseHeight + CITADEL_FLOOR);
+  assert.equal(buildingSite(game, 'habitat', point(-13, -8)).error, undefined);
+  assert.match(buildingSite(game, 'bastion', top).error, /occupied/);
+
+  const outside = point(center.x+32, 5);
+  const inside = point(center.x+13, 5);
+  assert(!game.world.navigation.clearLine(outside, inside, unitClearance('vanguard')));
+  const tank = addUnit(game, 'vanguard', center.x, 28);
+  setUnitOrder(tank, { kind: 'move', ...top, citadelDeck: citadel });
+  tick(game, 0.1);
+  assert.equal(tank.wallPosition, undefined);
+  move(tank, point(center.x, 13));
+  tick(game, 7);
+  assert(distance(tank, point(center.x, 13)) < 0.15);
+
+  const infantry = addUnit(game, 'infantry', foot.x, foot.z);
+  const destination = { ...citadel.citadel.walk[2], citadelDeck: citadel };
+  setUnitOrder(infantry, { kind: 'move', ...destination });
+  tick(game, 32);
+  assert(distance(infantry, destination) < 0.15);
+  assert.equal(citadelSurface(game.world, infantry), citadel.baseHeight + CITADEL_WALK);
+  move(infantry, point(center.x+17, 1));
+  tick(game, 25);
+  assert(distance(infantry, point(center.x+17, 1)) < 0.15);
+  assert.equal(citadelSurface(game.world, infantry), citadel.baseHeight + CITADEL_FLOOR);
+  assert.equal(removeBuilding(game, citadel, 'dismantle'), null);
+  assert(game.world.navigation.clearLine(outside, inside, unitClearance('vanguard')));
+  assert.equal(game.buildings[0].health, maxBuildingHealth({ ...game.buildings[0], tier: 1 }));
+});
+
+test('the Citadel Shield installs once and loses coverage when energy runs out', () => {
+  const { game, citadel } = buildFixtureCitadel();
+  const enemy = game.factions.get('b');
+  const baseline = productionDetails(game).rates.energy;
+  assert.match(orderCitadelShield(enemy, citadel), /operational Citadel/);
+  game.resources.crystal = CITADEL_SHIELD.cost.crystal - 1;
+  const stock = { ...game.resources };
+  assert.match(orderCitadelShield(game, citadel), /Insufficient resources/);
+  assert.deepEqual(game.resources, stock);
+  game.resources.crystal++;
+  assert.equal(orderCitadelShield(game, citadel), null);
+  assert.equal(game.resources.crystal, 0);
+  assert.match(orderCitadelShield(game, citadel), /in progress/);
+  tick(game, CITADEL_SHIELD.time - 1);
+  assert.equal(citadel.shield, undefined);
+  assert.equal(productionDetails(game).rates.energy, baseline);
+  tick(game, 1);
+  assert.equal(citadel.shield.health, CITADEL_SHIELD.health);
+  assert.equal(citadel.shield.powered, true);
+  closeTo(productionDetails(game).rates.energy, baseline - CITADEL_SHIELD.powerDraw);
+  assert.match(orderCitadelShield(game, citadel), /already has/);
+  game.resources.energy = 0;
+  citadel.shield.health -= 120;
+  tick(game, 1);
+  assert.equal(citadel.shield.powered, false);
+  assert.equal(citadel.shield.health, CITADEL_SHIELD.health - 120);
+  game.resources.energy = 100;
+  tick(game, 1);
+  assert.equal(citadel.shield.powered, true);
+  closeTo(citadel.shield.health, CITADEL_SHIELD.health - 120 + CITADEL_SHIELD.rechargeRate);
+});
+
+test('the shield stops shots at the outer edge and through the gate, but attackers inside bypass it', () => {
+  const { game, citadel, center } = buildFixtureCitadel();
+  assert.equal(orderCitadelShield(game, citadel), null);
+  tick(game, CITADEL_SHIELD.time);
+  const { shield } = citadel;
+  const enemy = game.factions.get('b');
+  enemy.units.length = 0;
+  game.diplomacy.beginIncident(game.country, enemy.country, 'declaration');
+  assert.equal(game.diplomacy.proceedToWar(game.country, enemy.country), null);
+  const rover = addUnit(game, 'rover', center.x, center.z + 20.3);
+  const attacker = addUnit(enemy, 'vanguard', center.x, center.z + 26.8);
+  const damage = UNITS.vanguard.combat.damage;
+  assert.deepEqual(orderFactionAttack(enemy, [attacker], rover), {});
+  tick(game, 0.05);
+  assert.equal(rover.health, UNITS.rover.health);
+  assert.equal(shield.health, CITADEL_SHIELD.health - damage);
+  const gate = citadel.citadel.gate.a.z;
+  closeTo(game.world.shells.at(-1).to.z, gate + CITADEL_SHIELD_OFFSET);
+  assert.equal(shield.impacts[0].time, game.time + UNITS.vanguard.combat.shell);
+  assert.equal(game.lastAttackedAt, game.time);
+
+  const hull = citadel.health;
+  Object.assign(attacker, point(center.x+30, 0));
+  attacker.cooldown = 0;
+  assert.deepEqual(orderFactionAttack(enemy, [attacker], citadel), {});
+  tick(game, 0.05);
+  assert.equal(citadel.health, hull);
+  assert.equal(shield.health, CITADEL_SHIELD.health - 2 * damage);
+  closeTo(game.world.shells.at(-1).to.x, citadel.citadel.walk[2].x + CITADEL_SHIELD_OFFSET);
+
+  Object.assign(attacker, point(center.x, center.z + 17));
+  attacker.cooldown = 0;
+  assert.deepEqual(orderFactionAttack(enemy, [attacker], rover), {});
+  tick(game, 0.05);
+  assert.equal(rover.health, UNITS.rover.health - damage);
+  assert.equal(shield.health, CITADEL_SHIELD.health - 2 * damage);
+
+  Object.assign(attacker, point(center.x, center.z + 26.8));
+  attacker.cooldown = 0;
+  shield.health = 10;
+  tick(game, 0.05);
+  assert.equal(shield.health, 0);
+  assert.equal(rover.health, UNITS.rover.health - 2 * damage + 10);
+  enemy.units.length = 0;
+  tick(game, 24.95);
+  assert.equal(shield.health, 0);
+  tick(game, 1.05);
+  closeTo(shield.health, CITADEL_SHIELD.rechargeRate);
+  tick(game, 25);
+  assert.equal(shield.health, CITADEL_SHIELD.health);
 });
 
 test('funding forecasts account for materials already needed by independently working rovers', () => {

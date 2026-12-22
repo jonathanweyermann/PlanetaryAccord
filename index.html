@@ -37,6 +37,8 @@
     <symbol id="i-factory" viewBox="0 0 24 24"><path d="M3 20V9l6 3V8l6 3v-1l2-6h3l1 16H3Zm4-4h2m4 0h2m4 0h1"/></symbol>
     <symbol id="i-tower" viewBox="0 0 24 24"><path d="M8 21h8m-6 0 1-11m3 11-1-11M7 10V6l5-3 5 3v4H7Zm10-2h5"/></symbol>
     <symbol id="i-wall" viewBox="0 0 24 24"><path d="M3 5h18v14H3zm0 7h18M9 5v7m6 0v7"/></symbol>
+    <symbol id="i-shipyard" viewBox="0 0 24 24"><path d="M3 16V6h18v10M3 9h18m-9-3V3m0 6v4m-3 3 3-2 3 2M2 20l3 1 4-1 3 1 3-1 4 1 3-1"/></symbol>
+    <symbol id="i-ship" viewBox="0 0 24 24"><path d="m3 14 9-3 9 3-3 5H6Zm5-2V8h8v4m-4-4V4m-9 17 3 1 6-1 6 1 3-1"/></symbol>
     <symbol id="i-convert" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/></symbol>
     <symbol id="i-label" viewBox="0 0 24 24"><path d="M3 5h11l7 7-7 7H3zm5 4v6m0-3h5"/></symbol>
     <symbol id="i-crystal" viewBox="0 0 24 24"><path d="m12 2 6 6-1 10-5 4-5-4L6 8Zm0 0v20M6 8l6 4 6-4"/></symbol>
@@ -83,6 +85,7 @@
             <summary>Chapter checklist</summary>
             <ol id="objectives" class="objectives"></ol>
           </details>
+          <p class="victory-line" title="Win by defeating every rival colony, or by making every surviving colony Friendly through trade and keeping the peace."><span>VICTORY</span> <strong id="victory-progress"></strong></p>
         </section>
         <section id="neighbor-debug" class="card neighbor-debug" hidden>
           <header class="card-head"><svg class="icon"><use href="#i-compass"/></svg><h2 id="neighbor-name"></h2><span id="neighbor-status" aria-live="polite"></span></header>
@@ -131,13 +134,16 @@
       </div>
       <div id="training-queue" class="training-queue" role="group" aria-label="Unit training queue" hidden></div>
     </section>
-    <footer class="controls-footer"><span><kbd>LMB</kbd> Select <b></b> <kbd>RMB</kbd> Order <b></b> <kbd>SHIFT+RMB</kbd> Queue <span class="desktop-controls"><b></b> <kbd>B</kbd> Build <b></b> <kbd>CTRL+1-9</kbd> Group <b></b> <kbd>WASD / EDGE</kbd> Pan <b></b> <kbd>SCROLL</kbd> Zoom</span></span><span id="colony-status"><i></i> COMMAND ONLINE</span></footer>
+    <footer class="controls-footer"><span><kbd>LMB</kbd> Select <b></b> <kbd>RMB</kbd> Order <b></b> <kbd>SHIFT+RMB</kbd> Queue <span class="desktop-controls"><b></b> <kbd>F</kbd> Attack <b></b> <kbd>Q</kbd> Army <b></b> <kbd>B</kbd> Build <b></b> <kbd>CTRL+1-9</kbd> Group <b></b> <kbd>WASD / EDGE</kbd> Pan <b></b> <kbd>SCROLL</kbd> Zoom</span></span><span id="colony-status"><i></i> COMMAND ONLINE</span></footer>
   </main>
 
   <dialog id="defeat-dialog" class="world-dialog" aria-labelledby="defeat-title">
     <form method="dialog">
       <header><h2 id="defeat-title">Colony defeated</h2></header>
       <p id="defeat-summary"></p>
+      <table id="report-table" class="report-table"></table>
+      <figure class="report-figure"><figcaption>Army strength over the match</figcaption><canvas id="report-chart" width="880" height="190"></canvas></figure>
+      <button id="defeat-continue" class="generate" type="button" hidden>Keep playing</button>
       <button id="defeat-restart" class="generate" type="button">Start a new colony</button>
     </form>
   </dialog>
@@ -199,9 +205,14 @@
       <label class="guide-setting"><input id="siting-guide" type="checkbox" checked> Highlight high-yield building sites</label>
       <label class="guide-setting"><input id="sound-effects" type="checkbox" checked> Sound effects</label>
       <label class="guide-setting"><input id="music" type="checkbox" checked> Music</label>
+      <div class="save-actions"><button type="button" id="save-game">Save game <kbd>F8</kbd></button><button type="button" id="load-game">Load last save <kbd>F9</kbd></button></div>
+      <p id="save-note" class="difficulty-note">The game also saves itself every three minutes.</p>
       <p>Generate another landing zone. This starts a fresh colony.</p>
       <label for="new-seed">World seed</label>
       <div class="seed-input"><input id="new-seed" type="number" min="0" max="4294967295" required><button type="button" id="random-seed">Randomize</button></div>
+      <label for="difficulty">Difficulty</label>
+      <select id="difficulty"></select>
+      <p id="difficulty-note" class="difficulty-note"></p>
       <button type="submit" value="generate" class="generate">Generate world</button>
     </form>
   </dialog>

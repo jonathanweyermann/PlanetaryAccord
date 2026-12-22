@@ -1,7 +1,11 @@
 const BUCKET_SIZE = 8;
 const TILE_SIZE = 1.5;
-const MAX_EXPANSIONS = 7500;
+const MAX_EXPANSIONS = 24000;
+// Enough to walk to the nearest shore when water separates the two points entirely.
+const MAX_STRANDED_EXPANSIONS = 1500;
 const MAX_TRAFFIC_EXPANSIONS = 128;
+const COAST_TILE_SIZE = 6;
+const COAST_GUIDES = 12;
 const EPSILON = 1e-7;
 
 const distanceSquared = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
@@ -68,8 +72,10 @@ class MinHeap {
   }
 }
 
+const bucketKey = (x, z) => (z + 4096) * 8192 + x + 4096;
+
 export class Navigation {
-  constructor(bounds, ridges) {
+  constructor(bounds, ridges, isWater) {
     this.bounds = bounds;
     this.columns = Math.ceil((bounds.maxX - bounds.minX) / TILE_SIZE);
     this.rows = Math.ceil((bounds.maxZ - bounds.minZ) / TILE_SIZE);
@@ -77,7 +83,75 @@ export class Navigation {
     this.structureKeys = new Map();
     this.wallOpenings = new Map();
     this.revision = 0;
-    for (const ridge of ridges) this.insert(ridge);
+    // Counts only changes that can open a way through, so a failed search is not repeated when something is built.
+    this.openings = 0;
+    this.ridges = new Set(ridges);
+    for (const ridge of this.ridges) this.insert(ridge);
+    if (isWater) {
+      const columns = Math.ceil((bounds.maxX - bounds.minX) / COAST_TILE_SIZE);
+      const rows = Math.ceil((bounds.maxZ - bounds.minZ) / COAST_TILE_SIZE);
+      const tiles = new Uint8Array(columns * rows);
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          const x = bounds.minX + (column + 0.5) * COAST_TILE_SIZE;
+          const z = bounds.minZ + (row + 0.5) * COAST_TILE_SIZE;
+          tiles[row * columns + column] = Number(isWater(x, z));
+        }
+      }
+      this.coast = { columns, rows, tiles, isWater, guides: new Map() };
+    }
+  }
+
+  coastGuide(start, target, water) {
+    if (!this.coast || water === undefined) return null;
+    const { columns, rows, tiles, guides, isWater } = this.coast;
+    const steps = Math.ceil(distance(start, target) / (COAST_TILE_SIZE / 2));
+    let crossesShore = false;
+    for (let index = 1; index < steps; index++) {
+      const t = index / steps;
+      if (isWater(start.x + (target.x - start.x) * t, start.z + (target.z - start.z) * t) !== water) {
+        crossesShore = true;
+        break;
+      }
+    }
+    if (!crossesShore) return null;
+    const tileAt = ({ x, z }) => {
+      const column = Math.max(0, Math.min(columns - 1, Math.floor((x - this.bounds.minX) / COAST_TILE_SIZE)));
+      const row = Math.max(0, Math.min(rows - 1, Math.floor((z - this.bounds.minZ) / COAST_TILE_SIZE)));
+      return row * columns + column;
+    };
+    const goal = tileAt(target);
+    const domain = Number(water);
+    if (tiles[goal] !== domain) return null;
+    let costs = guides.get(goal);
+    if (!costs) {
+      costs = new Uint16Array(tiles.length);
+      const queue = new Uint16Array(tiles.length);
+      let end = 0;
+      queue[end++] = goal;
+      costs[goal] = 1;
+      for (let index = 0; index < end; index++) {
+        const id = queue[index];
+        const column = id % columns;
+        const row = Math.floor(id / columns);
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (column + dx < 0 || column + dx >= columns || row + dz < 0 || row + dz >= rows) continue;
+            const next = id + dx + dz * columns;
+            if (costs[next] || tiles[next] !== domain) continue;
+            if (dx && dz && (tiles[id + dx] !== domain || tiles[id + dz * columns] !== domain)) continue;
+            costs[next] = costs[id] + 1;
+            queue[end++] = next;
+          }
+        }
+      }
+      if (guides.size >= COAST_GUIDES) guides.delete(guides.keys().next().value);
+      guides.set(goal, costs);
+    }
+    const guide = (point) => Math.max(0, costs[tileAt(point)] - 2) * COAST_TILE_SIZE;
+    const origin = tileAt(start);
+    guide.separated = tiles[origin] === domain && !costs[origin];
+    return guide;
   }
 
   inBounds({ x, z }) {
@@ -91,7 +165,7 @@ export class Navigation {
     const z0 = Math.floor((Math.min(a.z, b.z) - padding) / BUCKET_SIZE);
     const z1 = Math.floor((Math.max(a.z, b.z) + padding) / BUCKET_SIZE);
     for (let z = z0; z <= z1; z++) {
-      for (let x = x0; x <= x1; x++) yield `${x},${z}`;
+      for (let x = x0; x <= x1; x++) yield bucketKey(x, z);
     }
   }
 
@@ -102,23 +176,53 @@ export class Navigation {
     }
   }
 
+  remove(shape) {
+    for (const key of this.bucketKeys(shape.a, shape.b, shape.radius)) {
+      const bucket = this.buckets.get(key);
+      if (!bucket) continue;
+      bucket.delete(shape);
+      if (!bucket.size) this.buckets.delete(key);
+    }
+  }
+
+  cutRidges(cut) {
+    for (const ridge of [...this.ridges]) {
+      const intervals = cut(ridge);
+      if (!intervals.length) continue;
+      this.ridges.delete(ridge);
+      this.remove(ridge);
+      const point = (t) => ({ x: ridge.a.x + (ridge.b.x - ridge.a.x) * t, z: ridge.a.z + (ridge.b.z - ridge.a.z) * t });
+      let from = 0;
+      for (const [start, end] of [...intervals, [1, 1]]) {
+        if (start - from > EPSILON) {
+          const piece = { ...ridge, a: point(from), b: point(start) };
+          this.ridges.add(piece);
+          this.insert(piece);
+        }
+        from = Math.max(from, end);
+      }
+      this.revision++;
+      this.openings++;
+    }
+  }
+
   addStructure(entity, shape) {
-    this.structureKeys.set(entity, shape);
-    this.insert(shape);
+    const shapes = Array.isArray(shape) ? shape : [shape];
+    this.structureKeys.set(entity, shapes);
+    for (const element of shapes) this.insert(element);
     this.revision++;
   }
 
   removeStructure(entity) {
-    const shape = this.structureKeys.get(entity);
-    if (!shape) return;
-    for (const key of this.bucketKeys(shape.a, shape.b, shape.radius)) {
-      const bucket = this.buckets.get(key);
-      bucket.delete(shape);
-      if (!bucket.size) this.buckets.delete(key);
+    const shapes = this.structureKeys.get(entity);
+    if (!shapes) return;
+    for (const shape of shapes) {
+      this.remove(shape);
+      if (shape.kind === 'wall') this.wallOpenings.set(`${entity.x},${entity.z}`, shape);
     }
     this.structureKeys.delete(entity);
-    if (shape.kind === 'wall') this.wallOpenings.set(`${entity.x},${entity.z}`, shape);
     this.revision++;
+    this.openings++;
   }
 
   intersects(a, b, padding = 0, filter = () => true) {
@@ -126,8 +230,15 @@ export class Navigation {
     const right = Math.max(a.x, b.x);
     const top = Math.min(a.z, b.z);
     const bottom = Math.max(a.z, b.z);
-    for (const key of this.bucketKeys(a, b, padding)) {
-      for (const shape of this.buckets.get(key) ?? []) {
+    // The busiest loop in the simulation, so it walks the buckets directly instead of through the generator.
+    const x0 = Math.floor((left - padding) / BUCKET_SIZE);
+    const x1 = Math.floor((right + padding) / BUCKET_SIZE);
+    const z0 = Math.floor((top - padding) / BUCKET_SIZE);
+    const z1 = Math.floor((bottom + padding) / BUCKET_SIZE);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const bucket = this.buckets.get(bucketKey(x, z));
+      if (!bucket) continue;
+      for (const shape of bucket) {
         const reach = shape.radius + padding - EPSILON;
         if (reach <= 0 || (shape.a.x < left - reach && shape.b.x < left - reach)
           || (shape.a.x > right + reach && shape.b.x > right + reach)
@@ -150,11 +261,12 @@ export class Navigation {
     return true;
   }
 
-  clearShot(from, target) {
-    return !this.intersects(from, target, 0, (shape) => shape.entity !== target && (shape.kind === 'wall' || shape.kind === 'ridge'));
+  clearShot(from, target, aim = target, raised = null) {
+    return !this.intersects(from, aim, 0, (shape) => shape.entity !== target && (shape.kind === 'wall' || shape.kind === 'ridge'
+      || (shape.kind === 'citadelWall' && shape.entity !== raised)));
   }
 
-  route(start, target, padding, range, allowed, canReach, clearTraffic) {
+  route(start, target, padding, range, allowed, canReach, clearTraffic, water) {
     const traversable = (a, b) => (!clearTraffic || clearTraffic(a, b)) && this.clearLine(a, b, padding, allowed);
     const { minX, minZ } = this.bounds;
     const pointAt = (column, row) => ({ x: minX + (column + 0.5) * TILE_SIZE, z: minZ + (row + 0.5) * TILE_SIZE });
@@ -166,6 +278,7 @@ export class Navigation {
     };
     const exact = direct(start, distance(start, target));
     if (exact) return { points: [exact], reaches: true };
+    const coastDistance = clearTraffic ? null : this.coastGuide(start, target, water);
 
     const open = new MinHeap();
     const visited = new Map();
@@ -195,7 +308,8 @@ export class Navigation {
     const startColumn = Math.floor((start.x - minX) / TILE_SIZE);
     const startRow = Math.floor((start.z - minZ) / TILE_SIZE);
     function add(id, point, cost, gap, parent) {
-      const node = { id, point, cost, gap, parent, priority: cost + Math.max(0, gap - range) * 1.3 };
+      const estimate = Math.max(gap, coastDistance?.(point) ?? 0);
+      const node = { id, point, cost, gap, parent, priority: cost + Math.max(0, estimate - range) * 1.3 };
       visited.set(id, node);
       open.push(node);
     }
@@ -220,7 +334,7 @@ export class Navigation {
     let end;
     let steps = 0;
     // Traffic is a local, moving obstacle. Keep the full search for permanent terrain.
-    const limit = clearTraffic ? MAX_TRAFFIC_EXPANSIONS : MAX_EXPANSIONS;
+    const limit = clearTraffic ? MAX_TRAFFIC_EXPANSIONS : coastDistance?.separated ? MAX_STRANDED_EXPANSIONS : MAX_EXPANSIONS;
     while (open.items.length && steps++ < limit) {
       const node = open.pop();
       if (visited.get(node.id) !== node) continue;

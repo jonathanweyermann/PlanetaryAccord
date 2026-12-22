@@ -27,6 +27,7 @@ export function generateGatherables(world, forestIndex, biomeCount) {
   for (let z = MAP_MIN + 1; z < MAP_MAX - 1; z += 1.65) {
     for (let x = MAP_MIN + 1; x < MAP_MAX - 1; x += 1.65) {
       const point = { x: x + (random() - 0.5) * 0.62, z: z + (random() - 0.5) * 0.62 };
+      if (world.shoreDistance(point.x, point.z) < 1.2) continue;
       world.biomeWeights(point.x, point.z, weights);
       if (random() >= Math.min(0.94, weights[forestIndex] * 1.08)) continue;
       if (world.landingSites.some((home) => distance(home, point) < 8)
@@ -45,6 +46,7 @@ export function generateGatherables(world, forestIndex, biomeCount) {
   }
   for (let index = 0; index < 620; index++) {
     const point = { x: MAP_MIN + 2 + random() * (MAP_MAX - MAP_MIN - 4), z: MAP_MIN + 2 + random() * (MAP_MAX - MAP_MIN - 4) };
+    if (world.shoreDistance(point.x, point.z) < 1) continue;
     const type = world.sample(point.x, point.z);
     if ((type === 'forest' || type === 'plains') && random() < 0.58) continue;
     if (world.landingSites.some((home) => distance(home, point) < 8)

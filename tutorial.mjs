@@ -126,7 +126,7 @@ export const CHAPTERS = [
         describe(game) {
           const site = nearestHome(game, relays(game).filter((relay) => relay.discovered && !relay.owner));
           return {
-            instruction: 'Select a Rover and issue an order on a discovered relay. Keep the rover there until capture finishes. The relay will continue revealing the area when the rover leaves.',
+            instruction: 'Select a Rover and issue an order on a discovered relay. Keep the rover there until capture finishes. A captured relay reveals the area and supplies metal and energy. In a war, enemy troops can knock it out.',
             focus: locate(site, 'Locate discovered relay'),
           };
         },

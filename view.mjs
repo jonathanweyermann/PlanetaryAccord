@@ -1,13 +1,18 @@
 import * as THREE from './vendor/three.module.min.js';
 import {
-  BUILDINGS, COMMAND_TIERS, ORBITAL_SURVEY, RESOURCES, UNITS, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
-  FOG_WIDTH, FOG_DEPTH, WALL_LENGTH, buildingFootprint, distance, highlightedMines, inSight, isBlueprint, maxBuildingHealth, orbitalVision, randomFrom, unitHitRadius, unitTask,
+  BUILDINGS, CITADEL_SHIELD, COMMAND_TIERS, ORBITAL_SURVEY, RESOURCES, UNITS, UNIT_REMAINS_LIFETIME, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
+  FOG_WIDTH, FOG_DEPTH, WALL_LENGTH, buildingFootprint, distance, highlightedMines, inSight, isBlueprint, maxBuildingHealth, orbitalVision, randomFrom, unitClearance, unitHitRadius, unitTask,
 } from './world.mjs';
+import { WATER_LEVEL } from './planet.mjs';
 import { STANCE } from './diplomacy.mjs';
 
-import { buildingModel, fallenUnitModel, material, primitive, unitModel } from './models.mjs';
+import { applyLivery, buildingModel, castShadows, fallenUnitModel, material, primitive, unitModel } from './models.mjs';
+import { BattleEffects } from './fx.mjs';
 import { TERRAIN_DETAIL_SIZE, blendTerrainColor, terrainBiomes, terrainDetailPixels, terrainPaint } from './terrain-visuals.mjs';
-import { ATTACK_BORDER_COLOR, ATTACK_BORDER_INNER, ATTACK_BORDER_RADIUS, TERRITORY_FOG_LIMIT } from './territory.mjs';
+import { ATTACK_BORDER_COLOR, ATTACK_BORDER_INNER, ATTACK_BORDER_RADIUS, TERRITORY_FOG_LIMIT, factionLiveries } from './territory.mjs';
+import { CITADEL_DEPTH, CITADEL_FLOOR, CITADEL_GRADING_MARGIN, CITADEL_RAMP_END, CITADEL_SHIELD_BASE, CITADEL_SHIELD_FLASH,
+  CITADEL_SHIELD_OFFSET, CITADEL_SHIELD_WALL_TOP, CITADEL_TOWER_PAD, CITADEL_WALK, CITADEL_WIDTH, citadelAt, citadelGroundDepth,
+  citadelSurface, citadelWalkOutline, nearestCitadelEdge } from './citadel.mjs';
 
 const SCENERY_CHUNK_SIZE = 60;
 const TERRAIN_CELL_SIZE = 0.9;
@@ -54,9 +59,14 @@ function glowTexture(size = 32) {
   return texture;
 }
 
+function turnToward(from, to, share) {
+  const turn = ((to - from + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return from + turn * share;
+}
+
 const softTexture = glowTexture();
 const shadowGeometry = new THREE.PlaneGeometry(2, 2);
-const MIN_ZOOM = 0.085;
+const MIN_ZOOM = 0.065;
 const DUST_COUNT = 260;
 const DUST_LIFETIME = 1.4;
 
@@ -77,7 +87,20 @@ function createDust() {
   return { points, position, color, life: new Float32Array(DUST_COUNT), drift: new Float32Array(DUST_COUNT * 3), next: 0, clock: performance.now() };
 }
 
-const shadowMaterial = new THREE.MeshBasicMaterial({ map: softTexture, color: '#0b1520', transparent: true, opacity: 0.72, depthWrite: false });
+const shadowMaterial = new THREE.MeshBasicMaterial({ map: softTexture, color: '#0b1520', transparent: true, opacity: 0.5, depthWrite: false });
+const wakeMaterial = new THREE.MeshBasicMaterial({ map: softTexture, color: '#b1e7e5', transparent: true, opacity: 0.32, depthWrite: false });
+
+function waterWake(width) {
+  const wake = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const trail = new THREE.Mesh(shadowGeometry, wakeMaterial);
+    trail.position.set(side * width * 0.67, 0.006, -1.8 * width);
+    trail.rotation.set(-Math.PI / 2, 0, -side * 0.32);
+    trail.scale.set(width * 0.3, width * 1.5, 1);
+    wake.add(trail);
+  }
+  return wake;
+}
 
 function contactShadow(radius) {
   const shadow = new THREE.Mesh(shadowGeometry, shadowMaterial);
@@ -147,6 +170,114 @@ function disposeRoverWork(effect) {
   });
 }
 
+function makeCitadelShield() {
+  const levels = [[CITADEL_SHIELD_OFFSET, CITADEL_SHIELD_BASE, 1], [CITADEL_SHIELD_OFFSET, CITADEL_SHIELD_WALL_TOP, 1],
+    [-5.4, 10.8, 1], [-5.4, 13.2, 0.49]];
+  const loops = levels.map(([offset, height, scale]) => citadelWalkOutline(offset).map(({ x, z }) => [x * scale, height, z * scale]));
+  const vertices = [];
+  for (let level = 1; level < loops.length; level++) {
+    const lower = loops[level - 1], upper = loops[level];
+    for (let i = 0; i < lower.length; i++) {
+      const j = (i + 1) % lower.length;
+      vertices.push(...lower[i], ...lower[j], ...upper[j], ...lower[i], ...upper[j], ...upper[i]);
+    }
+  }
+  const roof = loops.at(-1);
+  for (let i = 0; i < roof.length; i++) vertices.push(0, 13.7, 0, ...roof[i], ...roof[(i + 1) % roof.length]);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.FrontSide, toneMapped: false,
+    uniforms: {
+      charge: { value: 1 }, time: { value: 0 },
+      impacts: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, 0, 0, -1)) },
+    },
+    vertexShader: `
+      varying vec3 localPoint;
+      varying vec3 viewNormal;
+      varying vec3 viewDirection;
+      void main() {
+        localPoint = position;
+        vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+        viewDirection = -viewPosition.xyz;
+        viewNormal = normalMatrix * normal;
+        gl_Position = projectionMatrix * viewPosition;
+      }`,
+    fragmentShader: `
+      uniform float charge;
+      uniform float time;
+      uniform vec4 impacts[4];
+      varying vec3 localPoint;
+      varying vec3 viewNormal;
+      varying vec3 viewDirection;
+      void main() {
+        float edge = pow(1.0 - abs(dot(normalize(viewDirection), normalize(viewNormal))), 2.2);
+        float sweep = pow(max(0.0, sin(1.4 * localPoint.y - time * 1.1)), 10.0);
+        float rim = exp(-abs(localPoint.y - ${CITADEL_SHIELD_WALL_TOP.toFixed(2)}) * 5.0);
+        float pulse = 0.0;
+        for (int i = 0; i < 4; i++) {
+          float age = impacts[i].w;
+          if (age < 0.0 || age >= 1.0) continue;
+          float distanceToHit = distance(localPoint, impacts[i].xyz);
+          float wave = (distanceToHit - age * 8.0) * 1.1;
+          float ring = exp(-wave * wave);
+          float core = exp(-distanceToHit * 0.9) * pow(1.0 - age, 4.0);
+          pulse = max(pulse, (ring * 0.55 + core) * (1.0 - age));
+        }
+        float opacity = min(0.92, charge * (0.046 + 0.13 * edge + 0.032 * sweep + 0.12 * rim) + 0.75 * pulse);
+        vec3 blue = vec3(0.06, 0.58, 0.82);
+        vec3 flash = vec3(0.67, 0.98, 1.0);
+        gl_FragColor = vec4(mix(blue, flash, clamp(pulse + rim * 0.2, 0.0, 1.0)), opacity);
+        #include <colorspace_fragment>
+      }`,
+  });
+  return new THREE.Mesh(geometry, material);
+}
+
+function updateCitadelShield(model, building, time) {
+  const { shield } = building;
+  if (!shield) return;
+  if (!model.shield) {
+    model.shield = makeCitadelShield();
+    model.root.add(model.shield);
+  }
+  const { impacts, charge, time: clock } = model.shield.material.uniforms;
+  const active = shield.powered && shield.health > 0;
+  const recent = shield.impacts.filter((hit) => time >= hit.time && time < hit.time + CITADEL_SHIELD_FLASH).slice(-4);
+  const pending = !active && shield.impacts.some((hit) => time < hit.time);
+  model.shield.visible = active || pending || recent.length > 0;
+  if (!model.shield.visible) return;
+  charge.value = active ? 0.48 + 0.52 * shield.health / CITADEL_SHIELD.health : pending ? 0.42 : 0;
+  clock.value = time;
+  impacts.value.forEach((impact, index) => {
+    const hit = recent[index];
+    if (hit) impact.set(hit.x - building.x, hit.height - model.root.position.y, hit.z - building.z,
+      (time - hit.time) / CITADEL_SHIELD_FLASH);
+    else impact.w = -1;
+  });
+}
+
+function disposeCitadelShield(model) {
+  model.shieldBar?.remove();
+  model.shield?.geometry.dispose();
+  model.shield?.material.dispose();
+}
+
+// One planetary day in seconds of game time. Evenings are tinted rather than dark so battles stay readable.
+const DAY_LENGTH = 900;
+const DAYLIGHT = [[0, 1, 1, 1], [0.26, 1.02, 1, 0.96], [0.40, 1.07, 0.96, 0.82], [0.49, 0.99, 0.84, 0.80], [0.58, 0.80, 0.83, 1.00],
+  [0.72, 0.77, 0.84, 1.04], [0.82, 1.00, 0.84, 0.82], [0.90, 1.05, 0.96, 0.88], [1, 1, 1, 1]];
+
+function daylightAt(time, color) {
+  const phase = time / DAY_LENGTH % 1;
+  const next = DAYLIGHT.findIndex(([at]) => at > phase);
+  const [from, ...a] = DAYLIGHT[next - 1];
+  const [to, ...b] = DAYLIGHT[next];
+  const t = THREE.MathUtils.smoothstep(phase, from, to);
+  return color.setRGB(...a.map((value, index) => value + (b[index] - value) * t), THREE.LinearSRGBColorSpace);
+}
+
 export class WorldView {
   constructor(canvas, overlay, onFrameChange) {
     this.canvas = canvas;
@@ -163,13 +294,24 @@ export class WorldView {
     this.ndc = new THREE.Vector2();
     this.cameraDirection = new THREE.Vector3(26, 45, 34);
     this.zoom = 1;
-    this.scene.add(new THREE.HemisphereLight('#c7e4fe', '#473746', 1.55));
-    const sun = new THREE.DirectionalLight('#ffe1b2', 2.8);
-    sun.position.set(-42, 28, 18);
-    this.scene.add(sun);
+    const sky = new THREE.HemisphereLight('#cfe6ff', '#5a4a52', 2.05);
+    this.scene.add(sky);
+    const sun = new THREE.DirectionalLight('#ffe4ba', 3.3);
+    sun.position.set(-40, 36, 14);
+    this.scene.add(sun, sun.target);
+    this.sun = sun;
+    this.sunDirection = sun.position.clone().normalize();
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.045;
     const atmosphere = new THREE.DirectionalLight('#8cc3ff', 0.68);
     atmosphere.position.set(24, 8, -30);
     this.scene.add(atmosphere);
+    this.daylight = { value: new THREE.Color(1, 1, 1) };
+    this.dayLights = [sky, sun].map((light) => ({ light, noon: light.color.clone() }));
     this.static = new THREE.Group();
     this.entities = new THREE.Group();
     this.remains = new THREE.Group();
@@ -201,6 +343,7 @@ export class WorldView {
     this.terrainDetail.needsUpdate = true;
     this.terrainSurfaces = Object.fromEntries(Object.keys(TERRAIN_TEXTURES).map((name) => [name, { value: emptySurface }]));
     this.terrainSeedOffset = { value: new THREE.Vector2() };
+    this.waterTime = { value: 0 };
     this.attackBorder = { value: new THREE.Vector3() };
     const routeLine = (color) => {
       const line = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
@@ -210,6 +353,8 @@ export class WorldView {
     };
     this.route = routeLine('#a6ebfb');
     this.rallyRoute = routeLine('#ffc887');
+    this.orderMarker = routeLine('#a6ffda');
+    this.orderMarker.material.depthTest = false;
     this.harvestPatrolRoute = routeLine('#bde88c');
     this.harvestPatrolRoute.visible = false;
     this.constructionPreview = routeLine('#a6f4d6');
@@ -221,8 +366,6 @@ export class WorldView {
     this.recommendedDepositMarkers.visible = false;
     this.availableDepositMarkers = routeLine('#ffcf83');
     this.availableDepositMarkers.visible = false;
-    this.shots = routeLine('#ffdca9');
-    this.shots.visible = false;
     this.shellTrails = routeLine('#ffb15c');
     this.shellTrails.visible = false;
     this.shellHeads = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({
@@ -246,6 +389,7 @@ export class WorldView {
     this.scene.add(this.vapor);
     this.dust = createDust();
     this.scene.add(this.dust.points);
+    this.fx = new BattleEffects(this.scene, (point) => this.surfaceAt(point));
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
 
@@ -305,7 +449,33 @@ export class WorldView {
     this.camera.updateProjectionMatrix();
     this.camera.lookAt(this.focus);
     this.camera.updateMatrixWorld();
+    this.updateSunShadow();
     this.onFrameChange?.();
+  }
+
+  // Fits the shadow map to the visible ground, snapped to whole texels so shadows do not crawl while panning.
+  updateSunShadow() {
+    const { shadow } = this.sun;
+    const zoom = this.zoom ?? 1;
+    // Fine shadows vanish into noise in the whole-map overview, so fade them out and skip the extra pass.
+    shadow.intensity = THREE.MathUtils.smoothstep(zoom, 0.26, 0.42);
+    this.renderer.shadowMap.autoUpdate = shadow.intensity > 0;
+    if (!shadow.intensity) return;
+    const radius = Math.hypot(this.camera.right, this.camera.top * 1.42) / zoom + 4;
+    const right = new THREE.Vector3(0, 1, 0).cross(this.sunDirection).normalize();
+    const up = this.sunDirection.clone().cross(right);
+    const texel = radius * 2 / shadow.mapSize.x;
+    const x = this.focus.dot(right);
+    const y = this.focus.dot(up);
+    this.sun.target.position.copy(this.focus)
+      .addScaledVector(right, Math.round(x / texel) * texel - x)
+      .addScaledVector(up, Math.round(y / texel) * texel - y);
+    const reach = radius + 25;
+    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection, reach);
+    this.sun.target.updateMatrixWorld();
+    if (Math.abs(shadow.camera.right - radius) < 1e-6) return;
+    Object.assign(shadow.camera, { left: -radius, right: radius, top: radius, bottom: -radius, near: 1, far: reach * 2 });
+    shadow.camera.updateProjectionMatrix();
   }
 
   center(x, z) {
@@ -348,6 +518,8 @@ export class WorldView {
 
   setWorld(world) {
     this.world = world;
+    this.citadelSurfaces = new Set();
+    this.terrainGradedCount = 0;
     const terrainRandom = randomFrom(world.seed + 2537);
     this.terrainSeedOffset.value.set(terrainRandom() * 83, terrainRandom() * 83);
     this.updateTerritory();
@@ -358,9 +530,15 @@ export class WorldView {
       if (node.isInstancedMesh) node.dispose();
     });
     this.static.clear();
-    for (const model of this.entityModels.values()) disposeRoverWork(model.workEffect);
+    for (const model of this.entityModels.values()) {
+      disposeRoverWork(model.workEffect);
+      disposeCitadelShield(model);
+    }
     this.entities.clear();
     this.entityModels.clear();
+    this.fx.reset();
+    this.seenShells = new WeakSet();
+    this.liveries = factionLiveries(world);
     this.remains.clear();
     this.remainsModels.clear();
     this.overlay.replaceChildren();
@@ -415,6 +593,7 @@ export class WorldView {
     const fogTint = 'gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.055, 0.085, 0.08), texture2D(sightFog, vSightUv).r);';
     material.onBeforeCompile = (shader) => {
       shader.uniforms.sightFog = { value: this.fogTexture };
+      shader.uniforms.cloudTime = this.waterTime;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec2 vSightUv;')
         .replace('#include <project_vertex>', `
@@ -427,21 +606,62 @@ export class WorldView {
           #include <project_vertex>
         `);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec2 vSightUv;\nuniform sampler2D sightFog;');
+        .replace('#include <common>', `#include <common>
+          varying vec2 vSightUv;
+          uniform sampler2D sightFog;
+          uniform float cloudTime;
+          float cloudDot(vec2 cell) {
+            vec3 p = fract(vec3(cell.xyx) * 0.1031);
+            p += dot(p, p.yzx + 33.33);
+            return fract((p.x + p.y) * p.z);
+          }
+          float cloudNoise(vec2 point) {
+            vec2 cell = floor(point);
+            vec2 t = smoothstep(vec2(0.0), vec2(1.0), fract(point));
+            return mix(mix(cloudDot(cell), cloudDot(cell + vec2(1.0, 0.0)), t.x),
+              mix(cloudDot(cell + vec2(0.0, 1.0)), cloudDot(cell + vec2(1.0)), t.x), t.y);
+          }
+          // Broad cloud shadows drifting across the whole landscape.
+          vec3 cloudShade() {
+            vec2 at = vSightUv * vec2(${MAP_WIDTH}.0, ${MAP_DEPTH}.0) / 27.0 + vec2(cloudTime * 0.021, -cloudTime * 0.011);
+            float cover = cloudNoise(at) * 0.64 + cloudNoise(at * 2.3 + 7.1) * 0.26 + cloudNoise(at * 5.1) * 0.10;
+            return mix(vec3(1.0), vec3(0.79, 0.84, 0.92), smoothstep(0.52, 0.72, cover));
+          }
+        `);
       if (terrainGuide) {
         shader.uniforms.preferredBiome = this.preferredBiome;
         shader.uniforms.territoryMap = { value: this.territoryTexture };
         shader.uniforms.terrainDetail = { value: this.terrainDetail };
         Object.assign(shader.uniforms, this.terrainSurfaces);
         shader.uniforms.terrainSeedOffset = this.terrainSeedOffset;
+        shader.uniforms.waterTime = this.waterTime;
+        shader.uniforms.daylight = this.daylight;
         shader.uniforms.attackBorder = this.attackBorder;
-        const groundVaryings = '\nvarying vec3 vBiomeWeightsA;\nvarying vec3 vBiomeWeightsB;\nvarying float vGroundHeight;\nvarying vec3 vGroundNormal;';
+        const groundVaryings = '\nvarying vec3 vBiomeWeightsA;\nvarying vec3 vBiomeWeightsB;\nvarying float vGroundHeight;\nvarying vec3 vGroundNormal;\nvarying float vShore;';
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute vec3 biomeWeightsA;\nattribute vec3 biomeWeightsB;' + groundVaryings)
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBiomeWeightsA = biomeWeightsA;\nvBiomeWeightsB = biomeWeightsB;\nvGroundHeight = transformed.y;\nvGroundNormal = normal;');
+          .replace('#include <common>', '#include <common>\nattribute vec3 biomeWeightsA;\nattribute vec3 biomeWeightsB;\nattribute float shore;' + groundVaryings)
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBiomeWeightsA = biomeWeightsA;\nvBiomeWeightsB = biomeWeightsB;\nvGroundHeight = transformed.y;\nvGroundNormal = normal;\nvShore = shore;');
         shader.fragmentShader = shader.fragmentShader
+          // The baked ground replaces the lit colour, so cast shadows are applied once at the end instead of in the light loop.
+          .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replaceAll('receiveShadow', 'false'))
+          .replace('#include <shadowmap_pars_fragment>', '#include <shadowmap_pars_fragment>\n#include <shadowmask_pars_fragment>')
           .replace('#include <common>', '#include <common>\nuniform float preferredBiome;\nuniform sampler2D territoryMap;' + groundVaryings + `
             uniform vec3 attackBorder;
+            uniform float waterTime;
+            uniform vec3 daylight;
+            // Value noise with its slope in yz, for waves that can catch the light.
+            float waveHash(vec2 cell) { return fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453); }
+            vec3 waveNoise(vec2 point) {
+              vec2 cell = floor(point);
+              vec2 f = fract(point);
+              vec2 u = f * f * (3.0 - 2.0 * f);
+              float a = waveHash(cell);
+              float b = waveHash(cell + vec2(1.0, 0.0));
+              float c = waveHash(cell + vec2(0.0, 1.0));
+              float d = waveHash(cell + vec2(1.0, 1.0));
+              return vec3(a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y,
+                6.0 * f * (1.0 - f) * (vec2(b - a, c - a) + (a - b - c + d) * u.yx));
+            }
             uniform sampler2D terrainDetail;
             uniform sampler2D mountainSurface;
             uniform sampler2D crystalSurface;
@@ -539,6 +759,37 @@ export class WorldView {
             gl_FragColor.rgb = mix(gl_FragColor.rgb, veinedSlate.rgb * (0.75 + light * 0.30), crystal * veinedSlate.a * 0.90);
             float seams = pow(0.5 + 0.5 * sin(dot(surface, vec2(2.0, -2.7)) + paint * 2.0), 10.0);
             gl_FragColor.rgb += vec3(0.052, 0.04, 0.11) * seams * crystal * paintDetail * (1.0 - veinedSlate.a);
+            float shoreline = vShore;
+            // The water's edge wanders a little and breathes with the swell.
+            if (abs(vShore) < 3.0) shoreline += (waveNoise(surface * 0.62).x - 0.5) * 1.1 + 0.14 * sin(waterTime * 0.7 + surface.x * 0.21);
+            if (shoreline < 0.0) {
+              float offshore = -shoreline;
+              vec3 swell = waveNoise(surface * 0.34 + waterTime * vec2(0.13, 0.09));
+              vec3 chop = waveNoise(surface * 1.05 + waterTime * vec2(-0.26, 0.19));
+              vec3 ripple = waveNoise(surface * 2.6 + waterTime * vec2(0.42, 0.36));
+              float close = 1.0 - smoothstep(0.10, 0.45, length(fwidth(surface)));
+              vec2 slope = swell.yz * 0.42 + chop.yz * 0.34 + ripple.yz * 0.20 * close;
+              vec3 waveNormal = normalize(vec3(-slope.x, 2.1, -slope.y));
+              float depth = smoothstep(0.0, 13.0, offshore + (swell.x - 0.5) * 2.4);
+              vec3 water = mix(vec3(0.17, 0.50, 0.50), vec3(0.035, 0.175, 0.29), depth);
+              vec3 seabed = vec3(0.50, 0.50, 0.36) * (0.86 + 0.28 * waveNoise(surface * 0.9).x);
+              water = mix(seabed * vec3(0.72, 0.95, 0.90), water, smoothstep(0.0, 3.4, offshore));
+              // Slopes facing the sky pick up its colour, and the steepest toward the sun glitter.
+              water *= 0.84 + 0.34 * dot(waveNormal, normalize(vec3(-0.55, 0.72, 0.30))) ;
+              water += vec3(0.10, 0.17, 0.20) * pow(1.0 - waveNormal.y, 0.9) * (0.5 + depth);
+              float glitter = pow(max(0.0, dot(waveNormal, normalize(vec3(0.30, 1.0, -0.20)))), 260.0);
+              water += vec3(1.0, 0.92, 0.74) * glitter * 0.42 * (0.35 + 0.65 * ripple.x) * close;
+              // Surf rolls toward the beach in broken lines and leaves lace at the edge.
+              float roll = fract(offshore * 0.30 + waterTime * 0.11 + (chop.x - 0.5) * 0.42);
+              float surf = smoothstep(0.80, 0.95, roll) * (1.0 - smoothstep(0.95, 1.0, roll))
+                * (1.0 - smoothstep(1.2, 5.6, offshore)) * smoothstep(0.34, 0.66, swell.x * 0.6 + chop.x * 0.5);
+              float lace = (1.0 - smoothstep(0.10, 0.95, offshore + (ripple.x - 0.5) * 0.7)) * (0.55 + 0.45 * chop.x);
+              gl_FragColor.rgb = mix(water, vec3(0.86, 0.92, 0.88), clamp(surf * 0.62 + lace * 0.70, 0.0, 0.85));
+            } else {
+              vec3 beach = vec3(0.51, 0.47, 0.33) * (1.0 - 0.36 * (1.0 - smoothstep(0.15, 1.0, shoreline)));
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, beach, 0.78 * (1.0 - smoothstep(0.3, 2.7, shoreline)));
+            }
+            gl_FragColor.rgb *= mix(vec3(0.58, 0.65, 0.80), vec3(1.24, 1.20, 1.12), getShadowMask()) * cloudShade() * daylight;
             ${fogTint}
             float preferred = smoothstep(0.40, 0.90, biomeWeight(preferredBiome));
             if (preferred > 0.0) {
@@ -566,6 +817,7 @@ export class WorldView {
           `);
       } else {
         shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>', `
+          gl_FragColor.rgb *= cloudShade();
           ${fogTint}
           #include <dithering_fragment>
         `);
@@ -606,6 +858,7 @@ export class WorldView {
       geometry.computeVertexNormals();
       const mesh = new THREE.Mesh(geometry, material(color));
       mesh.userData.ownedGeometry = true;
+      mesh.receiveShadow = true;
       this.static.add(mesh);
     }
     for (const side of [-1, 1]) {
@@ -622,7 +875,6 @@ export class WorldView {
     const surface = this.fogMaterial({ vertexColors: true, roughness: 1 }, true);
     const weights = new Float64Array(terrainBiomes.length);
     const color = new Float64Array(3);
-    const normal = new THREE.Vector3();
     for (let left = MAP_MIN_X; left < MAP_MAX_X; left += SCENERY_CHUNK_SIZE) {
       for (let top = MAP_MIN_Z; top < MAP_MAX_Z; top += SCENERY_CHUNK_SIZE) {
         const width = Math.min(SCENERY_CHUNK_SIZE, MAP_MAX_X - left);
@@ -636,10 +888,12 @@ export class WorldView {
         const colors = new Float32Array(positions.count * 3);
         const weightsA = new Float32Array(positions.count * 3);
         const weightsB = new Float32Array(positions.count * 3);
+        const shore = new Float32Array(positions.count);
         for (let index = 0; index < positions.count; index++) {
           const x = centerX + positions.getX(index);
           const z = centerZ + positions.getZ(index);
-          positions.setY(index, world.elevation(x, z));
+          positions.setY(index, Math.max(WATER_LEVEL, world.elevation(x, z)));
+          shore[index] = THREE.MathUtils.clamp(world.shoreDistance(x, z), -60, 60);
           world.biomeWeights(x, z, weights);
           const ridge = world.ridgeWeight(x, z);
           blendTerrainColor(weights, ridge, terrainPaint(x, z, world.seed), color);
@@ -653,22 +907,12 @@ export class WorldView {
         geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         geometry.setAttribute('biomeWeightsA', new THREE.BufferAttribute(weightsA, 3));
         geometry.setAttribute('biomeWeightsB', new THREE.BufferAttribute(weightsB, 3));
-        geometry.computeVertexNormals();
-        const normals = geometry.getAttribute('normal');
-        const stride = columns + 1;
-        for (let index = 0; index < positions.count; index++) {
-          const column = index % stride;
-          if (column !== 0 && column !== columns && index >= stride && index < positions.count - stride) continue;
-          // Sample both sides so the lighting agrees where terrain chunks meet.
-          const x = centerX + positions.getX(index);
-          const z = centerZ + positions.getZ(index);
-          const dx = world.elevation(x - 0.5, z) - world.elevation(x + 0.5, z);
-          const dz = world.elevation(x, z - 0.5) - world.elevation(x, z + 0.5);
-          normal.set(dx, 1, dz).normalize();
-          normals.setXYZ(index, normal.x, normal.y, normal.z);
-        }
+        geometry.setAttribute('shore', new THREE.BufferAttribute(shore, 1));
         const tile = new THREE.Mesh(geometry, surface);
         tile.position.set(centerX, 0, centerZ);
+        tile.userData.terrainColumns = columns;
+        this.updateTerrainNormals(tile);
+        tile.castShadow = tile.receiveShadow = true;
         tile.userData.ownedGeometry = true;
         tile.userData.ownedMaterial = !ground.children.length;
         ground.add(tile);
@@ -677,6 +921,64 @@ export class WorldView {
     this.terrain = ground;
     this.static.add(ground);
     ground.updateMatrixWorld(true);
+  }
+
+  updateTerrainNormals(tile) {
+    const { geometry, position: origin } = tile;
+    geometry.computeVertexNormals();
+    const positions = geometry.getAttribute('position');
+    const normals = geometry.getAttribute('normal');
+    const stride = tile.userData.terrainColumns + 1;
+    const normal = new THREE.Vector3();
+    for (let i = 0; i < positions.count; i++) {
+      const column = i % stride;
+      if (column !== 0 && column !== stride - 1 && i >= stride && i < positions.count - stride) continue;
+      // Sample both sides so the lighting agrees where terrain chunks meet.
+      const x = origin.x + positions.getX(i), z = origin.z + positions.getZ(i);
+      const height = (x, z) => Math.max(WATER_LEVEL, this.world.elevation(x, z));
+      normal.set(height(x - 0.5, z) - height(x + 0.5, z), 1, height(x, z - 0.5) - height(x, z + 0.5)).normalize();
+      normals.setXYZ(i, normal.x, normal.y, normal.z);
+    }
+    normals.needsUpdate = true;
+  }
+
+  updateTerrainEarthworks() {
+    const { earthworks } = this.world;
+    if (this.terrainGradedCount === earthworks.length) return false;
+    const changed = earthworks.slice(this.terrainGradedCount);
+    this.terrainGradedCount = earthworks.length;
+    const margin = CITADEL_GRADING_MARGIN;
+    for (const tile of this.terrain.children) {
+      const { geometry, position: origin } = tile;
+      const { width, height: depth } = geometry.parameters;
+      const nearby = changed.filter(({ x, z }) => Math.abs(x - origin.x) <= (width + CITADEL_WIDTH) / 2 + margin + 1
+        && origin.z + depth / 2 >= z - CITADEL_DEPTH / 2 - margin - 1
+        && origin.z - depth / 2 <= z + CITADEL_RAMP_END + margin + 1);
+      if (!nearby.length) continue;
+      const positions = geometry.getAttribute('position');
+      for (let i = 0; i < positions.count; i++) {
+        const x = origin.x + positions.getX(i), z = origin.z + positions.getZ(i);
+        if (nearby.some((work) => citadelGroundDepth(x, z, work.citadel) >= -margin)) {
+          positions.setY(i, Math.max(WATER_LEVEL, this.world.elevation(x, z)));
+        }
+      }
+      positions.needsUpdate = true;
+      this.updateTerrainNormals(tile);
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+    }
+    const matrix = new THREE.Matrix4();
+    for (const mesh of this.static.children) {
+      if (!mesh.userData.terrainGrass) continue;
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        if (changed.some((work) => citadelGroundDepth(matrix.elements[12], matrix.elements[14], work.citadel) >= -margin)) {
+          mesh.setMatrixAt(i, this.hiddenInstance);
+          mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+    }
+    return true;
   }
 
   makeLandscape() {
@@ -696,7 +998,8 @@ export class WorldView {
       const x = MAP_MIN_X + 0.5 + random() * (MAP_WIDTH - 1);
       const z = MAP_MIN_Z + 0.5 + random() * (MAP_DEPTH - 1);
       const point = { x, z };
-      if (world.landingSites.some((home) => distance(point, home) < 3.3)
+      if (world.shoreDistance(x, z) < 1
+        || world.landingSites.some((home) => distance(point, home) < 3.3)
         || world.deposits.some((deposit) => distance(point, deposit) < 1.28)
         || world.navigation.intersects(point, point, 0, (shape) => shape.kind === 'ridge')) continue;
       world.biomeWeights(x, z, weights);
@@ -707,7 +1010,7 @@ export class WorldView {
       const cover = type === 'plains' ? 0.44 : type === 'forest' ? 0.12 : type === 'desert' ? 0.15 : 0;
       if (cover && random() < cover * terrainPaint(x, z, world.seed)) grass.push(item);
     }
-    const batch = (geometry, items, transform, ownsGeometry = true) => {
+    const batch = (geometry, items, transform, ownsGeometry = true, terrainGrass = false) => {
       if (!items.length) {
         if (ownsGeometry) geometry.dispose();
         return;
@@ -733,11 +1036,14 @@ export class WorldView {
           meshes.setColorAt(index, color);
           if (item.node) {
             if (!this.gatherableInstances.has(item.node)) this.gatherableInstances.set(item.node, []);
-            this.gatherableInstances.get(item.node).push({ meshes, index });
+            this.gatherableInstances.get(item.node).push({ meshes, index, base: marker.position.y });
           }
         });
         meshes.userData.ownedGeometry = first && ownsGeometry;
         meshes.userData.ownedMaterial = first;
+        meshes.userData.terrainGrass = terrainGrass;
+        meshes.castShadow = !terrainGrass;
+        meshes.receiveShadow = true;
         first = false;
         this.static.add(meshes);
       }
@@ -790,7 +1096,7 @@ export class WorldView {
       marker.scale.set(0.85 + item.size, 0.70 + item.size, 0.85 + item.size);
       marker.rotation.set(0, item.angle, 0);
       color.set(item.type === 'desert' ? '#ad9a62' : item.tone < 0.5 ? '#91a35b' : '#a6ae63');
-    });
+    }, true, true);
   }
 
   updateHarvestables() {
@@ -803,6 +1109,24 @@ export class WorldView {
       }
       this.gatherableInstances.delete(node);
     }
+  }
+
+  updateCitadelSurfaces() {
+    const active = this.world.citadels;
+    if (active.size === this.citadelSurfaces.size && [...active].every((site) => this.citadelSurfaces.has(site))) return false;
+    this.citadelSurfaces = new Set(active);
+    const matrix = new THREE.Matrix4();
+    for (const [node, instances] of this.gatherableInstances) {
+      const floor = citadelAt(this.world, node);
+      const lift = floor ? floor.baseHeight + CITADEL_FLOOR - this.world.elevation(node.x, node.z) : 0;
+      for (const { meshes, index, base } of instances) {
+        meshes.getMatrixAt(index, matrix);
+        matrix.elements[13] = base + lift;
+        meshes.setMatrixAt(index, matrix);
+        meshes.instanceMatrix.needsUpdate = true;
+      }
+    }
+    return true;
   }
 
   makeDeposit(deposit) {
@@ -883,13 +1207,34 @@ export class WorldView {
 
   pointAt(clientX, clientY) {
     this.setPointerRay(clientX, clientY);
-    const hit = this.ray.intersectObject(this.terrain, true)[0];
-    return hit ? { x: hit.point.x, z: hit.point.z } : null;
+    const ground = this.ray.intersectObject(this.terrain, true)[0];
+    let point = ground ? { x: ground.point.x, z: ground.point.z } : null;
+    let depth = ground?.distance ?? Infinity;
+    for (const citadel of this.world.citadels) {
+      const model = this.entityModels.get(this.modelKey(citadel));
+      if (!model?.root.visible) continue;
+      const hit = this.ray.intersectObject(model.visual, true)[0];
+      if (hit?.distance >= depth || !hit) continue;
+      point = { x: hit.point.x, z: hit.point.z };
+      depth = hit.distance;
+      if (hit.point.y >= citadel.baseHeight + CITADEL_WALK - 0.12) {
+        const edge = nearestCitadelEdge(point, citadel.citadel.border);
+        point = { ...edge.point, citadelDeck: citadel };
+      }
+    }
+    return point;
   }
 
   screenAt(point, height = 0.12) {
-    const vector = new THREE.Vector3(point.x, this.world.elevation(point.x, point.z) + height, point.z).project(this.camera);
+    const vector = new THREE.Vector3(point.x, this.surfaceAt(point) + height, point.z).project(this.camera);
     return { x: (vector.x + 1) * this.canvas.clientWidth / 2, y: (1 - vector.y) * this.canvas.clientHeight / 2, depth: vector.z };
+  }
+
+  surfaceAt(point) {
+    if (this.world.isWater(point.x, point.z)) return WATER_LEVEL;
+    if (point.citadel) return point.baseHeight ?? this.world.elevation(point.x, point.z);
+    const pad = (point.type === 'tower' || point.type === 'bastion') && citadelAt(this.world, point) ? CITADEL_TOWER_PAD : 0;
+    return citadelSurface(this.world, point) + pad;
   }
 
   structureAtLabel(clientX, clientY, candidates) {
@@ -946,7 +1291,7 @@ export class WorldView {
     this.defensePreview = range && site && !site.error ? { x: site.x, z: site.z, range } : null;
     if (this.ghost?.userData.type !== type) {
       if (this.ghost) this.scene.remove(this.ghost);
-      this.ghost = type ? buildingModel(type) : null;
+      this.ghost = type && type !== 'citadel' ? buildingModel(type) : null;
       if (this.ghost) {
         this.ghost.userData.type = type;
         this.ghost.traverse((mesh) => {
@@ -956,10 +1301,11 @@ export class WorldView {
         this.scene.add(this.ghost);
       }
     }
+    if (type === 'citadel') this.showConstructionLine(site ? [site] : []);
     if (!this.ghost) return;
     this.ghost.visible = Boolean(site);
     if (site) {
-      this.ghost.position.set(site.x, this.world.elevation(site.x, site.z) + 0.12, site.z);
+      this.ghost.position.set(site.x, this.surfaceAt({ ...site, type }) + 0.12, site.z);
       if (site.wall) this.poseWall(this.ghost, site.wall);
       this.ghostMaterial.color.set(site.error ? '#ff887e' : '#a6f4d6');
     }
@@ -969,6 +1315,10 @@ export class WorldView {
     const ready = [];
     const blocked = [];
     for (const site of sites) {
+      if (site.citadel) {
+        this.drawCitadelOutline(site, ready, blocked);
+        continue;
+      }
       const vertices = site.error ? blocked : ready;
       if (site.wall) {
         this.addRoutePoint(vertices, site.wall.a);
@@ -978,6 +1328,21 @@ export class WorldView {
     for (const [line, vertices] of [[this.constructionPreview, ready], [this.blockedConstructionPreview, blocked]]) {
       line.visible = Boolean(vertices.length);
       if (line.visible) this.updateRouteLine(line, vertices);
+    }
+  }
+
+  drawCitadelOutline(site, ready, blocked = ready) {
+    const vertices = site.error ? blocked : ready;
+    for (const shape of site.citadel.occupied) {
+      const length = distance(shape.a, shape.b);
+      const x = (shape.b.z - shape.a.z) / length * shape.radius;
+      const z = (shape.a.x - shape.b.x) / length * shape.radius;
+      const corners = [{ x: shape.a.x+x, z: shape.a.z+z }, { x: shape.b.x+x, z: shape.b.z+z },
+        { x: shape.b.x-x, z: shape.b.z-z }, { x: shape.a.x-x, z: shape.a.z-z }];
+      for (let i = 0; i < corners.length; i++) {
+        this.addRoutePoint(vertices, corners[i]);
+        this.addRoutePoint(vertices, corners[(i + 1) % corners.length]);
+      }
     }
   }
 
@@ -1023,12 +1388,13 @@ export class WorldView {
       const visible = record.factionId === state.country || inSight(record, sight);
       let model = this.remainsModels.get(record);
       if (visible && !model) {
-        model = fallenUnitModel(record.type);
+        model = castShadows(fallenUnitModel(record.type));
+        if (state.time < record.expiresAt - UNIT_REMAINS_LIFETIME + 0.6) this.unitDestroyed(record);
         const radius = UNITS[record.type] ? Math.max(0.47, unitHitRadius(record.type) * 1.8) : 0.98;
         const shadow = contactShadow(radius);
         shadow.position.y = 0.04;
         model.add(shadow);
-        model.position.set(record.x, this.world.elevation(record.x, record.z), record.z);
+        model.position.set(record.x, this.surfaceAt(record), record.z);
         model.rotation.y = record.heading;
         this.remains.add(model);
         this.remainsModels.set(record, model);
@@ -1050,6 +1416,7 @@ export class WorldView {
       const visible = x >= 0 && x <= this.canvas.clientWidth && y >= 0 && y <= this.canvas.clientHeight;
       let label = this.blueprintLabels.get(site);
       if (label) label.hidden = !visible;
+      if (site.citadel) this.drawCitadelOutline(site, vertices);
       if (!visible) continue;
       const { radius } = buildingFootprint(site);
       if (site.wall) {
@@ -1063,7 +1430,7 @@ export class WorldView {
           this.addRoutePoint(vertices, corners[index]);
           this.addRoutePoint(vertices, corners[(index + 1) % corners.length]);
         }
-      } else this.addWaypointMarker(vertices, site, radius, 16);
+      } else if (!site.citadel) this.addWaypointMarker(vertices, site, radius, 16);
       if (!label) {
         label = document.createElement('div');
         label.className = 'construction-blueprint';
@@ -1083,20 +1450,29 @@ export class WorldView {
 
   draw(state, selection, target, sight, tutorialTarget, alert) {
     const { world } = this;
+    this.waterTime.value = state.time;
+    daylightAt(state.time, this.daylight.value);
+    for (const { light, noon } of this.dayLights) light.color.copy(noon).multiply(this.daylight.value);
     this.updateTerritory();
     if (alert?.border) this.attackBorder.value.set(alert.border.x - MAP_MIN_X, alert.border.z - MAP_MIN_Z, alert.strength);
     else this.attackBorder.value.z = 0;
+    const now = performance.now();
+    this.frameSeconds = Math.min(0.1, (now - (this.frameClock ?? now)) / 1000);
+    this.frameClock = now;
     this.updateHarvestables();
+    const terrainChanged = this.updateTerrainEarthworks();
+    const courtyardChanged = this.updateCitadelSurfaces();
     this.updateDust();
     this.drawUnitRemains(state, sight);
     this.drawBlueprints(state, selection);
     const alive = new Set();
-    const shots = [];
     const occupiedDeposits = new Set([...state.factions.values()].flatMap((faction) => faction.buildings
       .filter((building) => building.deposit && !isBlueprint(building) && (faction === state || inSight(building, sight))).map((building) => building.deposit.id)));
     const mines = highlightedMines(state, selection);
     const highlightedMineIds = new Set(mines.map((mine) => mine.id));
     const place = (entity, modelKind, neighbor = false, ringColor = '#9bedd9') => {
+      const naval = UNITS[entity.type]?.naval;
+      const afloat = (naval || entity.type === 'rover') && world.isWater(entity.x, entity.z);
       const modelId = this.modelKey(entity);
       alive.add(modelId);
       let model = this.entityModels.get(modelId);
@@ -1105,13 +1481,15 @@ export class WorldView {
           model.root.visible = false;
           if (model.bar) model.bar.hidden = true;
           if (model.healthBar) model.healthBar.hidden = true;
+          if (model.shieldBar) model.shieldBar.hidden = true;
           model.healthBarTop = null;
         }
         return;
       }
       if (!model) {
         const root = new THREE.Group();
-        const visual = modelKind === 'building' ? buildingModel(entity.type) : unitModel(entity.type || entity.kind);
+        const visual = castShadows(applyLivery(modelKind === 'building' ? buildingModel(entity.type) : unitModel(entity.type || entity.kind),
+          this.liveries.get(entity.factionId)));
         const foot = contactShadow(entity.type === 'command' ? 3.1 : entity.wall ? 0.69
           : modelKind === 'building' ? 1.58 : entity.kind === 'hive' ? 3.4 : modelKind === 'enemy' ? 1.28 : 0.69);
         const ring = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.74, 24), new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.9, depthWrite: false }));
@@ -1119,39 +1497,85 @@ export class WorldView {
         ring.position.y = 0.085;
         foot.position.y = 0.052;
         root.add(foot, ring, visual);
+        if (entity.type === 'shipyard') foot.visible = false;
+        const wake = naval || entity.type === 'rover' ? waterWake(naval ? unitClearance(entity.type) : 0.54) : null;
+        if (wake) { wake.visible = false; root.add(wake); }
+        if (entity.citadel) {
+          foot.visible = false;
+          const ramp = visual.getObjectByName('citadelRamp');
+          const shift = entity.rampHeight - entity.baseHeight;
+          ramp.position.y = shift;
+          ramp.scale.y = (CITADEL_FLOOR - shift) / CITADEL_FLOOR;
+        }
+        let podium;
+        if (entity.type === 'tower' || entity.type === 'bastion') {
+          const size = entity.type === 'bastion' ? 2.61 : 1.78;
+          podium = primitive(root, 'casing', '#344651', 0, -CITADEL_TOWER_PAD / 2, 0, size, CITADEL_TOWER_PAD, size);
+        }
         this.entities.add(root);
         if (entity.wall) this.poseWall(visual, entity.wall);
         const workEffect = entity.type === 'rover' ? roverWorkEffect() : null;
         if (workEffect) root.add(workEffect.group);
         const roof = new THREE.Box3().setFromObject(visual).max.y;
-        root.position.set(entity.x, world.elevation(entity.x, entity.z) + 0.018, entity.z);
-        model = { root, visual, ring, workEffect, roof };
+        root.position.set(entity.x, this.surfaceAt(entity) + 0.018, entity.z);
+        model = { root, visual, ring, foot, wake, workEffect, roof, podium, fired: entity.fired, progress: entity.progress };
         if (modelKind === 'building' && !neighbor && entity.type !== 'command') {
           model.label = this.makeLabel(entity, BUILDINGS[entity.type].name, 'Your structure', 'structure', 0, true);
           model.label.element.dataset.type = entity.type;
         }
         this.entityModels.set(modelId, model);
       }
-      const gear = model.visual.userData.gear;
-      if (gear) {
-        const moved = Math.hypot(entity.x - model.root.position.x, entity.z - model.root.position.z);
-        if (moved < 2) this.rollRunningGear(model, gear, moved, entity);
+      // The simulation runs in 40 ms steps; ease the drawn position and heading toward it so motion stays fluid.
+      const at = model.root.position;
+      const gap = Math.hypot(entity.x - at.x, entity.z - at.z);
+      const mobile = modelKind !== 'building' && !entity.wallPosition;
+      const follow = !mobile || gap > 2.5 || gap < 0.004 ? 1 : 1 - Math.exp(-this.frameSeconds * 20);
+      const shownX = at.x + (entity.x - at.x) * follow;
+      const shownZ = at.z + (entity.z - at.z) * follow;
+      const moved = gap * follow;
+      if (model.wake) {
+        const elapsed = Math.max(0, state.time - (model.wakeTime ?? state.time));
+        model.wakeMotion = moved > 0.006 && moved < 3 ? 1 : Math.max(0, (model.wakeMotion ?? 0) - elapsed * 2.3);
+        model.wakeTime = state.time;
+        model.wake.visible = afloat && model.wakeMotion > 0.02;
+        model.wake.scale.setScalar(model.wakeMotion);
+        model.wake.rotation.y = entity.heading || 0;
+        model.foot.visible = !afloat;
+        model.visual.position.y = afloat ? (naval ? 0.026 : -0.15) + Math.sin(state.time * 2.2 + entity.id) * 0.034 : 0;
+        model.visual.rotation.z = afloat ? Math.sin(state.time * 1.7 + entity.id) * 0.026 : 0;
       }
-      if (model.root.position.x !== entity.x || model.root.position.z !== entity.z) {
-        model.root.position.set(entity.x, world.elevation(entity.x, entity.z) + 0.018, entity.z);
+      const gear = model.visual.userData.gear;
+      if (gear && !afloat && moved < 2) this.rollRunningGear(model, gear, moved, entity);
+      if (terrainChanged || at.x !== shownX || at.z !== shownZ || model.surfaces !== this.citadelSurfaces) {
+        model.surfaces = this.citadelSurfaces;
+        at.set(shownX, this.surfaceAt(mobile ? { x: shownX, z: shownZ } : entity) + 0.018, shownZ);
+        if (entity.wall) this.poseWall(model.visual, entity.wall);
+        if (model.podium) model.podium.visible = Boolean(citadelAt(world, entity));
       }
       model.ring.visible = neighbor || selection.has(entity.id);
       if (neighbor && model.ringColor !== ringColor) {
         model.ring.material.color.set(ringColor);
         model.ringColor = ringColor;
       }
-      model.ring.scale.setScalar(entity.type === 'command' ? 3.15 : modelKind === 'building' ? 1.65 : entity.kind === 'hive' ? 3.2 : 1);
-      if (!entity.wall) model.visual.rotation.y = entity.heading || 0;
+      model.ring.scale.setScalar(entity.type === 'command' ? 3.15 : entity.type === 'shipyard' ? 3.5 : modelKind === 'building' ? 1.65
+        : entity.kind === 'hive' ? 3.2 : naval ? unitClearance(entity.type) * 1.75 : 1);
+      if (!entity.wall) {
+        const heading = entity.heading || 0;
+        model.visual.rotation.y = mobile && model.posed ? turnToward(model.visual.rotation.y, heading, 1 - Math.exp(-this.frameSeconds * 11)) : heading;
+        model.posed = true;
+      }
+      if (mobile && (entity.kind || entity.type === 'infantry' || entity.type === 'sentinel')) this.animateStride(model, entity, moved, state.time);
       if (model.visual.userData.tail) model.visual.userData.tail.rotation.y = Math.sin(state.time * 3.1 + entity.phase) * 0.23;
       const turret = model.visual.userData.turret;
       if (turret) {
         const heading = model.visual.rotation.y;
-        turret.rotation.y = state.time - entity.fired < 2.1 ? (entity.aim ?? heading) - heading : 0;
+        const aim = state.time - entity.fired < 2.1 ? (entity.aim ?? heading) - heading : 0;
+        turret.rotation.y = turnToward(turret.rotation.y, aim, 1 - Math.exp(-this.frameSeconds * 16));
+        // Kick the gun back when it fires and let it settle.
+        model.turretRest ??= turret.position.clone();
+        const kick = 0.16 * Math.max(0, 1 - (state.time - (entity.fired ?? -9)) / 0.38) ** 2;
+        turret.position.set(model.turretRest.x - Math.sin(turret.rotation.y) * kick, model.turretRest.y,
+          model.turretRest.z - Math.cos(turret.rotation.y) * kick);
       }
       if (modelKind === 'building') {
         const commandScale = entity.type === 'command' ? 1 + ((entity.tier ?? 1) - 1) * 0.18 : 1;
@@ -1160,15 +1584,15 @@ export class WorldView {
         if (model.label) this.updateStructureLabel(model, entity, selection.has(entity.id), highlightedMineIds.has(entity.id));
       }
       model.root.visible = true;
+      model.entity = entity;
+      this.entityEffects(model, entity, modelKind, state.time);
+      if (entity.shield) updateCitadelShield(model, entity, state.time);
       if (model.workEffect) animateRoverWork(model.workEffect, entity.work, state.time + entity.id * 0.09, entity.heading);
       if (modelKind === 'building') this.drawBuildBar(model, entity, neighbor);
       const maximum = modelKind === 'building' ? maxBuildingHealth(entity) : UNITS[entity.type]?.health ?? entity.maxHealth;
-      this.drawHealthBar(model, entity, maximum, !neighbor && selection.has(modelId));
-      if (entity.shotTarget && state.time - entity.fired < 0.14 && !UNITS[entity.type]?.combat?.shell) {
-        const end = entity.shotTarget;
-        shots.push(entity.x, model.root.position.y + (modelKind === 'building' ? 1.43 : 0.75), entity.z,
-          end.x, world.elevation(end.x, end.z) + 0.48, end.z);
-      }
+      const selected = !neighbor && selection.has(modelId);
+      this.drawHealthBar(model, entity, maximum, selected);
+      if (entity.shield) this.drawShieldBar(model, entity, selected);
     };
     for (const building of state.buildings) if (!isBlueprint(building)) place(building, 'building');
     for (const unit of state.units) place(unit, 'unit');
@@ -1186,7 +1610,9 @@ export class WorldView {
     }
     for (const [id, model] of this.entityModels) {
       if (alive.has(id)) continue;
+      if (model.root.visible && model.entity?.progress !== undefined && model.entity.health <= 0) this.structureDestroyed(model);
       disposeRoverWork(model.workEffect);
+      disposeCitadelShield(model);
       model.bar?.remove();
       model.healthBar?.remove();
       if (model.label) {
@@ -1199,8 +1625,14 @@ export class WorldView {
     for (const item of this.static.children) {
       const site = item.userData.site;
       const deposit = item.userData.deposit;
-      if (site) item.visible = site.discovered && (site.relay || inSight(site, sight));
-      if (deposit) item.visible = !occupiedDeposits.has(deposit.id);
+      if (site) {
+        item.visible = site.discovered && (site.relay || inSight(site, sight));
+        if (terrainChanged || courtyardChanged) item.position.set(site.x, this.surfaceAt(site), site.z);
+      }
+      if (deposit) {
+        item.visible = !occupiedDeposits.has(deposit.id);
+        if (terrainChanged || courtyardChanged) item.position.set(deposit.x, this.surfaceAt(deposit), deposit.z);
+      }
     }
     for (const { point, element, text, height, style, visibleInFog } of this.labels) {
       if ((!this.buildingNamesVisible && ['structure', 'home', 'neighbor'].includes(style)) || occupiedDeposits.has(point.id)) {
@@ -1226,18 +1658,19 @@ export class WorldView {
       if (style === 'home') {
         const label = `Command Center · Tier ${state.buildings[0].tier ?? 1}`;
         if (text.textContent !== label) text.textContent = label;
-      } else if (point.relay && point.owner === state.country) {
-        element.classList.add('map-label--captured');
-        const label = `${point.name} · Captured`;
+      } else if (point.relay) {
+        const ours = point.owner === state.country;
+        element.classList.toggle('map-label--captured', ours);
+        const label = `${point.name} · ${ours ? 'Supplying metal and energy' : point.owner ? state.factions.get(point.owner).name : 'Unclaimed'}`;
         if (text.textContent !== label) text.textContent = label;
       }
     }
-    this.shots.visible = Boolean(shots.length);
-    if (this.shots.visible) this.updateRouteLine(this.shots, shots);
     this.drawShells(state, sight);
     this.drawOrders(state, selection, target);
     this.drawSpatialGuides(state, selection, tutorialTarget, mines);
     this.drawVapor(state.time);
+    this.fx.pixelRatio = this.pixelRatio;
+    this.fx.update(state.time, this.camera, this.canvas.clientHeight);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1251,8 +1684,8 @@ export class WorldView {
       const muzzle = Math.min(distance(from, to) * 0.6, (type === 'siege' ? 1.08 : 0.72) * scale);
       const startX = from.x + Math.sin(aim) * muzzle;
       const startZ = from.z + Math.cos(aim) * muzzle;
-      const startY = this.world.elevation(from.x, from.z) + 0.79 * scale;
-      const endY = this.world.elevation(to.x, to.z) + 0.48;
+      const startY = this.surfaceAt(from) + 0.79 * scale;
+      const endY = to.height ?? this.surfaceAt(to) + 0.48;
       const fraction = Math.min(1, Math.max(0, (state.time - shell.fired) / duration));
       const append = (vertices, t) => vertices.push(
         THREE.MathUtils.lerp(startX, to.x, t),
@@ -1260,6 +1693,17 @@ export class WorldView {
         THREE.MathUtils.lerp(startZ, to.z, t),
       );
       append(heads, fraction);
+      if (!this.seenShells.has(shell)) {
+        this.seenShells.add(shell);
+        this.fx.muzzle(startX, startY, startZ, aim, type === 'siege' || type === 'frigate' ? 1.5 : type === 'vanguard' ? 1.15 : 0.8);
+      }
+      if (fraction >= 1 && !shell.burst) {
+        // Rendering-only flag: each shell bursts once when it lands.
+        shell.burst = true;
+        const power = { siege: 0.85, frigate: 0.8, vanguard: 0.55, gunboat: 0.4 }[type] ?? 0.32;
+        this.fx.explosion(to.x, endY - 0.2, to.z, power, power > 0.5);
+        if (!this.world.isWater(to.x, to.z)) this.fx.dirt(to.x, endY - 0.35, to.z, power);
+      }
       if (fraction < 1) {
         append(trails, Math.max(0, fraction - 0.32));
         append(trails, fraction);
@@ -1269,6 +1713,81 @@ export class WorldView {
     this.shellTrails.visible = Boolean(trails.length);
     if (heads.length) this.updateRouteLine(this.shellHeads, heads);
     if (trails.length) this.updateRouteLine(this.shellTrails, trails);
+  }
+
+  // A walking bob for soldiers and creatures, plus a small rock backwards when a rifle fires.
+  animateStride(model, entity, moved, time) {
+    model.stride = (model.stride ?? entity.id?.length ?? 0) + Math.min(moved, 0.3) * 5.2;
+    model.pace = THREE.MathUtils.lerp(model.pace ?? 0, moved > 0.002 ? 1 : 0, 0.2);
+    const heavy = entity.kind === 'hive' ? 0 : entity.type === 'sentinel' || entity.kind === 'ancient' ? 0.7 : 1;
+    model.visual.position.y = Math.abs(Math.sin(model.stride)) * 0.085 * model.pace * heavy;
+    model.visual.rotation.z = Math.sin(model.stride) * 0.075 * model.pace * heavy;
+    model.visual.rotation.x = 0.07 * model.pace * heavy - 0.14 * Math.max(0, 1 - (time - (entity.fired ?? -9)) / 0.16);
+  }
+
+  // Turns simulation state into muzzle flashes, tracers, damage smoke and working steam.
+  entityEffects(model, entity, kind, time) {
+    const building = kind === 'building';
+    const { fx } = this;
+    const { x, z } = entity;
+    if (entity.fired !== model.fired) {
+      model.fired = entity.fired;
+      const definition = building ? BUILDINGS[entity.type] : UNITS[entity.type];
+      const end = entity.shotTarget;
+      if (end && definition?.combat && !definition.combat.shell && time - entity.fired < 0.4) {
+        const heading = Math.atan2(end.x - x, end.z - z);
+        const reach = building ? 0.45 : 0.42;
+        const y = model.root.position.y + (building ? 1.43 : 0.55 * (UNITS[entity.type].scale ?? 1));
+        const from = [x + Math.sin(heading) * reach, y, z + Math.cos(heading) * reach];
+        const to = [end.x + (Math.random() - 0.5) * 0.3, end.height ?? this.surfaceAt(end) + 0.45, end.z + (Math.random() - 0.5) * 0.3];
+        const heavy = building || entity.type === 'sentinel';
+        fx.muzzle(...from, heading, building ? 0.75 : heavy ? 0.6 : 0.45);
+        fx.bolt(from, to, building ? '#7fe4ff' : heavy ? '#8ec5ff' : '#ffc873', building ? 0.15 : heavy ? 0.11 : 0.075, 0.13);
+        fx.impact(...to, building ? 1 : 0.6);
+      }
+    }
+    if (building && model.progress < 1 && entity.progress >= 1) {
+      fx.dirt(x, model.root.position.y, z, 1.5);
+      fx.sparkle(x, model.root.position.y + 0.9, z, [0.55, 1, 0.82]);
+    }
+    model.progress = entity.progress;
+    if (time < (model.nextPuff ?? 0)) return;
+    const zoomedOut = this.zoom < 0.4;
+    model.nextPuff = time + 0.13 + Math.random() * 0.12;
+    const ratio = entity.health / (building ? maxBuildingHealth(entity) : UNITS[entity.type]?.health ?? entity.maxHealth ?? 1);
+    const y = model.root.position.y + model.roof * model.visual.scale.y / (building ? 1 : model.visual.scale.x || 1) * (building ? 0.72 : 0.8);
+    if (building && entity.progress === 1 && entity.type !== 'wall' && ratio < 0.6) {
+      const width = entity.type === 'command' ? 1.4 : 0.6;
+      const smoulder = Math.sin(entity.id * 7.3);
+      fx.smoke(x + smoulder * width, y, z + Math.cos(entity.id * 3.1) * width, entity.type === 'command' ? 1.7 : 1.1, ratio < 0.33);
+      if (ratio < 0.33) fx.smoke(x - smoulder * width * 0.8, y * 0.9, z, 1.2, true);
+    } else if (!building && ratio < 0.4 && !zoomedOut && UNITS[entity.type] && !['infantry', 'sentinel'].includes(entity.type)) {
+      fx.smoke(x, y, z, 0.62, ratio < 0.2);
+    } else if (building && !zoomedOut && entity.progress === 1 && entity.health > 0 && Math.random() < 0.4
+      && ['mine', 'factory', 'foundry', 'fusion', 'reclaimer', 'synthesizer', 'geoTap'].includes(entity.type)) {
+      fx.steam(x + 0.35, y + 0.2, z - 0.35, 1.25);
+    }
+  }
+
+  unitDestroyed({ type, x, z }) {
+    const definition = UNITS[type];
+    const y = this.surfaceAt({ x, z });
+    if (!definition) this.fx.dirt(x, y, z, 1);
+    else if (['infantry', 'sentinel'].includes(type)) {
+      this.fx.impact(x, y + 0.5, z, 1.2);
+      this.fx.dirt(x, y, z, 0.7);
+    } else this.fx.explosion(x, y + 0.3, z, 0.55 + unitHitRadius(type) * 0.75, !definition.naval);
+  }
+
+  structureDestroyed({ entity, root }) {
+    const { x, z } = entity;
+    const scale = entity.type === 'wall' ? 0.6 : entity.type === 'citadel' ? 4 : 1.5;
+    this.fx.explosion(x, root.position.y + 0.4, z, scale);
+    this.fx.dirt(x, root.position.y, z, scale * 1.3);
+    if (scale < 1) return;
+    for (let burst = 0; burst < 3; burst++) {
+      this.fx.explosion(x + (Math.random() - 0.5) * 2.2, root.position.y + 0.3 + Math.random(), z + (Math.random() - 0.5) * 2.2, 0.7, false);
+    }
   }
 
   updateStructureLabel(model, building, selected, highlighted) {
@@ -1361,9 +1880,10 @@ export class WorldView {
       const range = BUILDINGS[building.type].combat?.range;
       if (range && selection.has(building.id)) weaponRanges.push({ x: building.x, z: building.z, range });
     }
-    for (const unit of state.units) {
-      const range = UNITS[unit.type].combat?.range;
-      if (range && unit.health > 0 && selection.has(unit.id)) weaponRanges.push({ x: unit.x, z: unit.z, range });
+    // Range rings help when placing a gun or two; for a whole squad they only hide the battlefield.
+    const gunners = state.units.filter((unit) => unit.health > 0 && selection.has(unit.id) && UNITS[unit.type].combat);
+    if (gunners.length <= 2) {
+      for (const { type, x, z } of gunners) weaponRanges.push({ x, z, range: UNITS[type].combat.range });
     }
     if (this.defensePreview) weaponRanges.push(this.defensePreview);
     const layers = [
@@ -1400,7 +1920,8 @@ export class WorldView {
     model.buildBarPosition = null;
     const upgrade = building.upgrade;
     const progress = upgrade ? 1 - upgrade.remaining / COMMAND_TIERS[upgrade.tier].time
-      : building.launch ? 1 - building.launch.remaining / ORBITAL_SURVEY.time : building.progress;
+      : building.shieldUpgrade ? 1 - building.shieldUpgrade.remaining / CITADEL_SHIELD.time
+        : building.launch ? 1 - building.launch.remaining / ORBITAL_SURVEY.time : building.progress;
     if (!model.root.visible || progress >= 1) {
       if (model.bar) model.bar.hidden = true;
       return;
@@ -1421,12 +1942,12 @@ export class WorldView {
 
   drawHealthBar(model, entity, maximum, selected) {
     model.healthBarTop = null;
-    if (!model.root.visible || !(maximum > 0) || (entity.health >= maximum && !selected)) {
+    if (!model.root.visible || !(maximum > 0) || (entity.health >= maximum && !selected && !entity.rank)) {
       if (model.healthBar) model.healthBar.hidden = true;
       return;
     }
     const progress = model.buildBarPosition;
-    const at = progress ?? this.screenAt(entity, model.roof * model.visual.scale.y + 0.24);
+    const at = progress ?? this.screenAt(entity.progress === undefined && !entity.wallPosition ? model.root.position : entity, model.roof * model.visual.scale.y + 0.24);
     const y = at.y - (progress ? 9 : 0);
     if (at.x < 0 || at.x > this.canvas.clientWidth || y < 0 || y > this.canvas.clientHeight) {
       if (model.healthBar) model.healthBar.hidden = true;
@@ -1437,9 +1958,34 @@ export class WorldView {
     const bar = model.healthBar ??= this.addMapBar(size);
     bar.hidden = false;
     model.healthBarTop = y - 5;
+    if (entity.rank && model.shownRank !== entity.rank) {
+      if (this.waterTime.value - entity.promotedAt < 1) this.fx.sparkle(entity.x, model.root.position.y + 1, entity.z, [1, 0.84, 0.36]);
+      model.shownRank = bar.dataset.rank = entity.rank;
+      bar.style.setProperty('--rank', entity.rank);
+    }
     bar.dataset.level = ratio <= 0.30 ? 'critical' : ratio <= 0.60 ? 'low' : 'healthy';
     bar.style.transform = `translate(${at.x}px, ${y}px) translate(-50%, -100%)`;
     bar.firstElementChild.style.transform = `scaleX(${ratio})`;
+  }
+
+  drawShieldBar(model, building, selected) {
+    const { shield } = building;
+    const fraction = shield.powered ? shield.health / CITADEL_SHIELD.health : 0;
+    if (!selected && fraction === 1) {
+      if (model.shieldBar) model.shieldBar.hidden = true;
+      return;
+    }
+    const at = this.screenAt(building, model.roof + 0.24);
+    const y = model.healthBarTop === null ? at.y : model.healthBarTop - 3;
+    if (at.x < 0 || at.x > this.canvas.clientWidth || y < 0 || y > this.canvas.clientHeight) {
+      if (model.shieldBar) model.shieldBar.hidden = true;
+      return;
+    }
+    const bar = model.shieldBar ??= this.addMapBar('health-bar health-bar--structure shield-bar');
+    bar.hidden = false;
+    model.healthBarTop = y - 5;
+    bar.style.transform = `translate(${at.x}px, ${y}px) translate(-50%, -100%)`;
+    bar.firstElementChild.style.transform = `scaleX(${fraction})`;
   }
 
   drawOrders(state, selection, target) {
@@ -1458,8 +2004,15 @@ export class WorldView {
       if (selection.has(building.id) && building.rallyPoints?.length) this.addRoute(rally, building, building.rallyPoints);
     }
     if (target && target.until > performance.now()) {
-      this.addWaypointMarker(route, target, 0.7, 12);
-    }
+      // The marker closes in on the ordered point; attack orders pulse red.
+      const age = 1 - (target.until - performance.now()) / 1100;
+      const marks = [];
+      this.addWaypointMarker(marks, target, 0.35 + 1.1 * (1 - Math.min(1, Math.max(0, age) * 2.2)), 16);
+      this.addWaypointMarker(marks, target, 0.3, 4);
+      this.orderMarker.material.color.set(target.hostile ? '#ff6a55' : '#a6ffda');
+      this.updateRouteLine(this.orderMarker, marks);
+      this.orderMarker.visible = true;
+    } else this.orderMarker.visible = false;
     this.updateRouteLine(this.route, route);
     this.updateRouteLine(this.rallyRoute, rally);
     const patrol = [];
@@ -1496,8 +2049,8 @@ export class WorldView {
     }
   }
 
-  addRoutePoint(vertices, { x, z }) {
-    vertices.push(x, this.world.elevation(x, z) + 0.15, z);
+  addRoutePoint(vertices, point) {
+    vertices.push(point.x, this.surfaceAt(point) + 0.15, point.z);
   }
 
   updateRouteLine(line, vertices) {

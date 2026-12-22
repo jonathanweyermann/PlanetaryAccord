@@ -4,6 +4,9 @@ import { Navigation, pointSegmentDistance, segmentGap } from './navigation.mjs';
 import { createPlanet, LANDING_CLEARANCE, MAP_MIN, MAP_MAX } from './planet.mjs';
 import { generateGatherables } from './gatherables.mjs';
 import { createTerritoryMap, territoryOwner } from './territory.mjs';
+import { CITADEL_DEPTH, CITADEL_RAMP_END, CITADEL_SHIELD_BASE, CITADEL_SHIELD_WALL_TOP, CITADEL_TOWER_PAD,
+  CITADEL_WALL_RADIUS, CITADEL_WIDTH, citadelAt, citadelDeckRoute, citadelFoundationHeight, citadelGroundDepth, citadelLayout,
+  citadelRidgeCuts, citadelShieldEntry, citadelSurface, citadelsOverlap, gradedCitadelHeight, nearestCitadelEdge } from './citadel.mjs';
 
 export { randomFrom } from './planet.mjs';
 export { territoryOwner } from './territory.mjs';
@@ -16,6 +19,8 @@ export const MAP_DEPTH = MAP_WIDTH;
 export const FOG_WIDTH = MAP_WIDTH;
 export const FOG_DEPTH = MAP_DEPTH;
 export const WALL_LENGTH = 2.45;
+export const CITADEL_SHIELD = { name: 'Citadel Shield', cost: { metal: 320, energy: 140, crystal: 180, vent: 90 },
+  time: 45, health: 1200, powerDraw: 1.5, rechargeDelay: 25, rechargeRate: 48 };
 export const UNIT_REMAINS_LIFETIME = 90;
 const CONTACT_SURVEY_TIME = 12;
 const CONTACT_SURVEY_RADIUS = 26;
@@ -42,6 +47,13 @@ export const BIOMES = {
   volcanic: { name: 'Volcanic uplands', color: '#60464b', advantage: 'More geothermal and fusion output, lower Habitat upkeep', output: { habitat: -0.048, fusion: 6, geoTap: 2 } },
 };
 
+// Difficulty scales rival income, how soon rivals start probing borders, and the size of alien raids.
+export const DIFFICULTIES = {
+  relaxed: { name: 'Relaxed', income: 0.75, settlementGrace: 780, raids: 0.6, description: 'Slower rivals and smaller alien raids.' },
+  standard: { name: 'Standard', income: 1, settlementGrace: 480, raids: 1, description: 'Rivals play by the same rules as you.' },
+  hard: { name: 'Hard', income: 1.35, settlementGrace: 360, raids: 1.5, description: 'Rivals earn 35% more and raids are larger.' },
+};
+
 export const COMMAND_TIERS = {
   1: { health: 520, capacity: 10, vision: 12 },
   2: { health: 720, capacity: 15, vision: 15, time: 35, cost: { metal: 100, biomass: 45, energy: 60 } },
@@ -59,9 +71,37 @@ export const RESEARCH = {
     description: '+30% vision for Scouts, Pathfinders, Survey Drones, and Survey Relays.' },
   recovery: { name: 'Geothermal Heat Recovery', tier: 2, time: 32, cost: { metal: 55, biomass: 45, vent: 35 },
     description: 'Each working Geothermal Tap also generates 45 energy per minute.' },
+  ballistics: { name: 'Hardened Munitions', tier: 2, time: 38, cost: { metal: 90, energy: 60 }, damage: 0.15,
+    description: '+15% weapon damage for every military unit.' },
+  plating: { name: 'Composite Plating', tier: 2, time: 38, cost: { metal: 80, biomass: 60 }, armor: 0.12,
+    description: 'Military units take 12% less damage.' },
+  fieldRepair: { name: 'Nanofabric Field Repair', tier: 2, time: 34, cost: { biomass: 60, energy: 55, crystal: 15 },
+    description: 'Units repair themselves after 8 seconds out of combat.' },
+  ballistics2: { name: 'Crystal-Core Munitions', tier: 3, requires: 'ballistics', time: 55, cost: { metal: 150, crystal: 60, vent: 30 }, damage: 0.2,
+    description: 'A further +20% weapon damage for every military unit.' },
+  plating2: { name: 'Reactive Plating', tier: 3, requires: 'plating', time: 55, cost: { metal: 140, crystal: 45, vent: 45 }, armor: 0.15,
+    description: 'Military units take a further 15% less damage.' },
   network: { name: 'Orbital Survey Network', tier: 3, time: 42, cost: { energy: 120, crystal: 60, vent: 55 },
     description: 'Expands every Survey Satellite from 29 to 40 world units of vision.' },
 };
+// Veterancy: destroying enemies earns experience equal to their full health.
+export const RANKS = [
+  { name: 'Regular', experience: 0, damage: 1, armor: 1 },
+  { name: 'Veteran', experience: 220, damage: 1.12, armor: 0.92 },
+  { name: 'Elite', experience: 600, damage: 1.25, armor: 0.84 },
+  { name: 'Heroic', experience: 1300, damage: 1.4, armor: 0.75 },
+];
+const HEROIC_RANK = RANKS.length - 1;
+const GUARD_LEASH = 9;
+const ALARM_LEASH = 14;
+const SCAN_INTERVAL = 0.3;
+const FIELD_REPAIR_DELAY = 8;
+const FIELD_REPAIR_RATE = 0.022;
+const HISTORY_INTERVAL = 15;
+export const ACCORD_HOLD_TIME = 120;
+// Frontier Relays pay whoever holds them, so there is a reason to leave home and to fight over the middle of the map.
+export const RELAY_INCOME = { metal: 0.45, energy: 0.45 };
+const RELAY_RAID = { radius: 6, time: 8 };
 const OPTICS_TYPES = new Set(['scout', 'pathfinder', 'drone', 'relay']);
 
 export const BUILDINGS = {
@@ -84,6 +124,10 @@ export const BUILDINGS = {
     conversion: { metal: { inputs: { biomass: 72, energy: 48 }, output: 36 },
       biomass: { inputs: { food: 78, energy: 36 }, output: 36 } } },
   foundry: { name: 'Heavy Foundry', tier: 3, shortcut: 'd', cost: { metal: 155, biomass: 70, crystal: 35 }, time: 48, health: 210, trains: ['vanguard', 'siege', 'drone'], description: 'Trains Vanguards, Siege Crawlers, and Survey Drones.' },
+  shipyard: { name: 'Shipyard', tier: 2, shortcut: 'j', cost: { metal: 105, biomass: 45, energy: 40 }, time: 38, health: 245, vision: 11,
+    trains: ['cutter', 'gunboat', 'frigate'], description: 'Rovers build this floating yard in open water within your territory. Launches Cutters, Gunboats, and Frigates.' },
+  citadel: { name: 'Frontier Citadel', tier: 3, shortcut: 'q', cost: { metal: 1800, biomass: 720, energy: 450, crystal: 240, vent: 160 }, time: 230, health: 4200, vision: 43,
+    description: 'Grades its own 56 × 48 site, including ridges and forests. Can build in any territory. Existing buildings are kept or moved clear of the walls. Infantry can use the wall walk.' },
   fusion: { name: 'Fusion Plant', tier: 3, shortcut: 'e', cost: { metal: 140, biomass: 70, vent: 45 }, time: 44, produces: 'energy', output: 4.2, description: 'Generates large amounts of energy. Volcanic sites yield more.' },
   bastion: { name: 'Defense Bastion', tier: 3, shortcut: 't', cost: { metal: 125, crystal: 20, vent: 20 }, time: 38, health: 240, vision: 9, combat: { damage: 19, range: 14, cooldown: 0.8 }, description: 'Automatically engages nearby hostiles.' },
   uplink: { name: 'Orbital Uplink', tier: 3, shortcut: 'u', cost: { metal: 165, biomass: 60, crystal: 35, vent: 35 }, time: 46, health: 185, vision: 12, description: 'Launches a Survey Satellite for permanent vision over a chosen area.' },
@@ -94,8 +138,8 @@ export const BUILDINGS = {
 };
 
 export const UNITS = {
-  rover: { name: 'Construction Rover', label: 'Rover', speed: 3.1, vision: 6.5, health: 90, time: 18, cost: { metal: 25, energy: 12 },
-    role: 'Builds and repairs structures, gathers resources, and captures relays.' },
+  rover: { name: 'Construction Rover', label: 'Rover', speed: 3.1, swimSpeed: 2.2, vision: 6.5, health: 90, time: 18, cost: { metal: 25, energy: 12 },
+    role: 'Crosses water and builds, repairs, gathers resources, and captures relays.' },
   scout: { name: 'Scout', label: 'Scout', speed: 5.2, vision: 10, health: 65, time: 19, cost: { metal: 28, energy: 16 },
     role: 'Fast early reconnaissance for finding resources and routes.' },
   infantry: { name: 'Infantry', label: 'Infantry', speed: 3.6, vision: 6, health: 85, time: 16, cost: { metal: 18, food: 12 },
@@ -109,17 +153,25 @@ export const UNITS = {
   vanguard: { name: 'Vanguard', label: 'Vanguard', model: 'rover', scale: 1.55, speed: 3.0, vision: 11, health: 340, time: 32, cost: { metal: 88, energy: 42 },
     role: 'Heavy frontline tank built to absorb fire and sustain an attack.', combat: { damage: 44, range: 7.2, cooldown: 1.1, shell: 0.32 } },
   siege: { name: 'Siege Crawler', label: 'Siege Crawler', model: 'rover', scale: 1.7, speed: 2.25, vision: 12, health: 225, time: 34, cost: { metal: 95, energy: 58 },
-    role: 'Long-range siege gun for hitting structures from behind an escort.', combat: { damage: 64, range: 10.5, cooldown: 2, shell: 0.45 } },
+    role: 'Long-range siege gun for hitting structures from behind an escort.', combat: { damage: 64, range: 10.5, cooldown: 2, shell: 0.45, splash: 1.7, siege: true } },
   drone: { name: 'Survey Drone', label: 'Survey Drone', model: 'scout', scale: 0.95, speed: 8, vision: 19, health: 70, time: 24, cost: { metal: 54, energy: 48 },
     role: 'Fast, light scout with the widest vision of any mobile unit.' },
+  cutter: { name: 'Survey Cutter', label: 'Cutter', naval: true, radius: 0.69, speed: 5.8, vision: 16, health: 105,
+    time: 20, cost: { metal: 44, energy: 27 }, role: 'Fast reconnaissance boat for charting coastlines and screening the fleet.' },
+  gunboat: { name: 'Patrol Gunboat', label: 'Gunboat', naval: true, radius: 1.0, speed: 4.5, vision: 11, health: 205,
+    time: 27, cost: { metal: 68, energy: 38 }, role: 'Escorts rovers and intercepts enemies in coastal waters.',
+    combat: { damage: 24, range: 7.4, cooldown: 0.95, shell: 0.29 } },
+  frigate: { name: 'Bombardment Frigate', label: 'Frigate', naval: true, radius: 1.36, speed: 3.25, vision: 13, health: 345,
+    time: 38, cost: { metal: 117, energy: 60, crystal: 25 }, role: 'Engages ships and coastal structures at long range.',
+    combat: { damage: 54, range: 11.2, cooldown: 1.65, shell: 0.4, splash: 1.5, siege: true } },
 };
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const distanceSquared = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
 export const distance = (a, b) => Math.sqrt(distanceSquared(a, b));
 
-export function createWorld(seed, factions) {
-  return createPlanet(seed, Object.keys(BIOMES), factions);
+export function createWorld(seed, factions, water) {
+  return createPlanet(seed, Object.keys(BIOMES), factions, water);
 }
 
 function createColony(world, definition) {
@@ -128,10 +180,11 @@ function createColony(world, definition) {
     world, home, country, name, controller, conquestTarget,
     personality: { ...PERSONALITIES.balanced, ...(typeof personality === 'string' ? PERSONALITIES[personality] : personality) },
     time: 0, lastAttackedAt: -Infinity, lastAttackSource: null,
-    resources: { metal: 65, biomass: 38, food: 52, energy: 40, crystal: 0, vent: 0, ...definition.resources },
+    resources: { metal: controller === 'human' ? 165 : 65, biomass: 38, food: 52, energy: 40, crystal: 0, vent: 0, ...definition.resources },
     units: [], buildings: [], queue: [], satellites: [], research: new Set(), researchProject: null,
     messages: [], nextId: 1,
     population: 10, gathered: { metal: 0, biomass: 0 }, recruited: 0, contacts: 0,
+    stats: { kills: 0, razed: 0, losses: 0, structuresLost: 0, trained: 0 }, history: [],
     knownFactions: new Set(), surveyedFactions: new Map(), sightings: new Set(), nextDecision: 1, lastAction: 'Landing at Command',
   };
   const command = { id: 0, factionId: country, type: 'command', ...home, biome: world.sample(home.x, home.z), tier: 1,
@@ -152,11 +205,12 @@ export function createGame(seed, options = {}) {
     || custom.some(({ id, home }) => typeof id !== 'string' || !id || !Number.isFinite(home?.x) || !Number.isFinite(home?.z)))) {
     throw new Error('Configure unique faction IDs and valid home coordinates.');
   }
-  const world = createWorld(seed, custom);
+  const world = createWorld(seed, custom, options.water);
   const definitions = world.startingFactions;
   const focal = definitions.find(({ id }) => id === options.localFaction)
     ?? definitions.find(({ controller }) => controller === 'human') ?? definitions[0];
   world.localFaction = focal.id;
+  world.difficulty = DIFFICULTIES[options.difficulty] ?? DIFFICULTIES.standard;
   world.defeatedFactions = new Set();
   world.home = focal.home;
   world.territories = options.territories ?? (custom ? null : definitions.map(({ id, sector }) => ({ ...world.sectors[sector], faction: id })));
@@ -165,7 +219,15 @@ export function createGame(seed, options = {}) {
     throw new Error('A territory references an unknown faction.');
   }
   world.territoryMap = createTerritoryMap(world);
-  world.navigation = new Navigation({ minX: MAP_MIN_X, maxX: MAP_MAX_X, minZ: MAP_MIN_Z, maxZ: MAP_MAX_Z }, world.ridges);
+  world.navigation = new Navigation({ minX: MAP_MIN_X, maxX: MAP_MAX_X, minZ: MAP_MIN_Z, maxZ: MAP_MAX_Z },
+    world.ridges, world.hasWater ? world.isWater : null);
+  world.citadels = new Set();
+  world.earthworks = [];
+  const naturalElevation = world.elevation;
+  world.elevation = (x, z) => {
+    const height = naturalElevation(x, z);
+    return world.earthworks.length && !world.isWater(x, z) ? gradedCitadelHeight(height, x, z, world.earthworks) : height;
+  };
   const biomes = Object.keys(BIOMES);
   world.gatherables = options.gatherables ?? generateGatherables(world, biomes.indexOf('forest'), biomes.length);
   world.harvestedGatherables = [];
@@ -202,16 +264,23 @@ export function createGame(seed, options = {}) {
       cancelAttacks(factions.get(a), b);
       cancelAttacks(factions.get(b), a);
     },
-  }, options.diplomacy);
+  }, { settlementGrace: world.difficulty.settlementGrace, ...options.diplomacy });
   for (const colony of factions.values()) colony.diplomacy = diplomacy;
   const state = factions.get(focal.id);
   log(state, 'Command Center operational. Landing zone secured.');
+  if (options.testTier3) {
+    const command = state.buildings[0];
+    command.tier = 3;
+    command.health = maxBuildingHealth(command);
+    for (const resource of Object.keys(RESOURCES)) state.resources[resource] = 10_000;
+    log(state, 'Tier 3 test mode. Your colony starts with 10,000 of each resource.');
+  }
   return state;
 }
 
 export function addUnit(state, type, x, z) {
   const unit = { id: state.nextId++, factionId: state.country, type, x, z, heading: 0, health: UNITS[type].health,
-    territory: state.country, order: null, queuedOrders: [], work: null, cooldown: 0 };
+    territory: state.country, order: null, queuedOrders: [], work: null, cooldown: 0, experience: 0, rank: 0, kills: 0 };
   state.units.push(unit);
   return unit;
 }
@@ -278,6 +347,8 @@ export function sightSources(state) {
 }
 
 export function inSight(point, sources) {
+  if (point.citadel) return sources.some((source) => point.citadel.border.some(({ a, b }) =>
+    pointSegmentDistance(source, a, b) <= visionRadius(source)) || distance(source, point) <= visionRadius(source));
   return sources.some((source) => distanceSquared(point, source) <= visionRadius(source) ** 2);
 }
 
@@ -361,7 +432,12 @@ export function productionDetails(state, seconds = 1) {
       && !state.buildings.some((building) => building.type === 'mine' && building.progress === 1 && building.health > 0));
   const salvage = state.buildings[0]?.health > 0 && stranded ? 0.25 : 0;
   const rates = { metal: salvage, biomass: 0, food: 0.15 - state.population * 0.033, energy: 0.48, crystal: 0, vent: 0 };
+  for (const relay of state.world.outposts) {
+    if (relay.owner !== state.country) continue;
+    for (const [resource, amount] of Object.entries(RELAY_INCOME)) rates[resource] += amount;
+  }
   const active = [];
+  const shields = [];
   for (const building of state.buildings) {
     if (building.progress < 1 || building.health <= 0) continue;
     const { produces, deposit, conversion } = BUILDINGS[building.type];
@@ -371,9 +447,20 @@ export function productionDetails(state, seconds = 1) {
     }
     if (state.research.has('recovery') && building.type === 'geoTap' && building.deposit?.amount > 0) rates.energy += 0.75;
     if (conversion && Object.hasOwn(conversion, building.recipe)) active.push(building);
+    if (building.shield) shields.push(building);
+  }
+  const poweredShields = new Set();
+  for (const building of shields) {
+    const { powerDraw } = CITADEL_SHIELD;
+    const available = state.resources.energy + rates.energy * seconds;
+    // Keep a small startup reserve after a brownout to avoid flickering on each trickle of income.
+    const restart = !building.shield.powered && rates.energy < powerDraw ? powerDraw * 5 : 0;
+    if (available + 1e-8 < Math.max(restart, powerDraw * seconds)) continue;
+    rates.energy -= powerDraw;
+    poweredShields.add(building);
   }
   const conversions = new Map();
-  if (!active.length) return { rates, conversions };
+  if (!active.length) return { rates, conversions, poweredShields };
   const budget = Object.fromEntries(Object.entries(rates).map(([resource, rate]) =>
     [resource, Math.max(0, state.resources[resource] / seconds + rate)]));
   for (const building of active) {
@@ -396,7 +483,7 @@ export function productionDetails(state, seconds = 1) {
     rates[building.recipe] += produced / 60;
     conversions.set(building, { produced, limitingResource });
   }
-  return { rates, conversions };
+  return { rates, conversions, poweredShields };
 }
 
 export function production(state) {
@@ -413,11 +500,12 @@ export function setConverterRecipe(state, building, recipe) {
 
 function canBuildAt(state, point) {
   const owner = territoryOwner(state.world, point);
-  return owner === state.country || (owner !== null && state.diplomacy.canAttack(state.country, owner));
+  return owner === state.country || (owner !== null && state.diplomacy.canAttack(state.country, owner))
+    || citadelAt(state.world, point)?.factionId === state.country;
 }
 
 export function hasConstructionAccess(state, site) {
-  return canBuildAt(state, site) && (!site.wall || (canBuildAt(state, site.wall.a) && canBuildAt(state, site.wall.b)));
+  return Boolean(site.citadel) || (canBuildAt(state, site) && (!site.wall || (canBuildAt(state, site.wall.a) && canBuildAt(state, site.wall.b))));
 }
 
 function constructionDeposits(state, resource) {
@@ -425,7 +513,7 @@ function constructionDeposits(state, resource) {
 }
 
 const buildingRadii = { command: 3.05, factory: 2.05, foundry: 2.1, tower: 1.15, bastion: 1.6, mine: 1.3,
-  farm: 1.6, solar: 1.65, hydro: 1.7, uplink: 1.7, reclaimer: 1.55, synthesizer: 1.65 };
+  farm: 1.6, solar: 1.65, hydro: 1.7, uplink: 1.7, reclaimer: 1.55, synthesizer: 1.65, shipyard: 3.1 };
 const wallRadius = 0.46;
 const siteClearance = 0.06;
 // Buildings must sit at least a rover's width apart, so a gap that looks open can always be driven through.
@@ -437,9 +525,15 @@ export function isBlueprint(building) {
 }
 
 export function unitClearance(type) {
+  if (UNITS[type].naval) return UNITS[type].radius;
   if (type === 'rover') return 0.38;
   const chassis = UNITS[type].model ?? type;
   return (chassis === 'rover' ? 0.59 : chassis === 'scout' ? 0.49 : 0.32) * (UNITS[type].scale ?? 1);
+}
+
+export function canTravelAt(world, type, point) {
+  const unit = UNITS[type];
+  return Boolean(unit?.swimSpeed) || world.isWater(point.x, point.z) === Boolean(unit?.naval);
 }
 
 export function unitHitRadius(type) {
@@ -450,7 +544,8 @@ function nearbyUnits(state, point, range, mover) {
   const units = [];
   for (const faction of state.factions.values()) {
     for (const unit of faction.units) {
-      if (unit !== mover && unit.health > 0 && Math.abs(unit.x - point.x) <= range && Math.abs(unit.z - point.z) <= range) units.push(unit);
+      if (unit !== mover && unit.health > 0 && Math.abs(unit.x - point.x) <= range && Math.abs(unit.z - point.z) <= range
+        && onCitadelWall(unit) === onCitadelWall(mover)) units.push(unit);
     }
   }
   return units;
@@ -475,6 +570,47 @@ export function buildingFootprint(building) {
   const { type, wall } = building;
   if (type === 'wall' && wall) return { ...wall, radius: wallRadius, kind: 'wall', entity: building };
   return { a: building, b: building, radius: buildingRadii[type] ?? 1.45, kind: 'building', entity: building };
+}
+
+function buildingFootprints(building) {
+  return building.citadel?.occupied ?? [buildingFootprint(building)];
+}
+
+function shapesOverlap(shape, other, clearance = siteClearance) {
+  return segmentGap(shape.a, shape.b, other.a, other.b) < shape.radius + other.radius + clearance - 1e-7;
+}
+
+function dryFootprint(world, { a, b, radius }) {
+  const steps = Math.max(1, Math.ceil(distance(a, b)));
+  for (let index = 0; index <= steps; index++) {
+    const t = index / steps;
+    if (world.shoreDistance(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t) < radius + 0.15) return false;
+  }
+  return true;
+}
+
+function citadelSite(state, site) {
+  const { world } = state;
+  site.citadel = citadelLayout(site);
+  const bounds = world.navigation.bounds;
+  if (site.x - CITADEL_WIDTH / 2 < bounds.minX || site.x + CITADEL_WIDTH / 2 > bounds.maxX
+    || site.z - CITADEL_DEPTH / 2 < bounds.minZ || site.z + CITADEL_RAMP_END > bounds.maxZ) {
+    return { ...site, error: 'Fit the entire Citadel and its gate ramp on the map.' };
+  }
+  for (let z = -CITADEL_DEPTH / 2; z <= CITADEL_RAMP_END; z += 2) {
+    for (let x = -CITADEL_WIDTH / 2; x <= CITADEL_WIDTH / 2; x += 2) {
+      if (citadelGroundDepth(site.x + x, site.z + z, site.citadel) >= -1
+        && world.shoreDistance(site.x + x, site.z + z) < 1.5) {
+        return { ...site, error: 'Fit the entire Citadel and its gate ramp on dry land.' };
+      }
+    }
+  }
+  for (const faction of state.factions.values()) {
+    if (faction.buildings.some((building) => building.citadel && citadelsOverlap(site, building))) {
+      return { ...site, error: 'This site overlaps another Frontier Citadel or its gate approach.' };
+    }
+  }
+  return site;
 }
 
 function wallSegment(a, b) {
@@ -557,6 +693,7 @@ export function buildingSite(state, type, point) {
   const definition = BUILDINGS[type];
   if (!definition || type === 'command' || !point) return { error: 'Select a building site.' };
   if (definition.tier > (state.buildings[0].tier ?? 1)) return { ...point, error: `Upgrade Command to Tier ${definition.tier} first.` };
+  if (type === 'citadel') return citadelSite(state, { x: Math.round(point.x * 2) / 2, z: Math.round(point.z * 2) / 2 });
   const borderError = (site) => ({ ...site, error: 'Build in your territory or in territory held by a faction you are at war with.' });
   if (!hasConstructionAccess(state, point)) return borderError(point);
   let deposit;
@@ -579,7 +716,20 @@ export function buildingSite(state, type, point) {
   if (site.wall && distance(site.wall.a, site.wall.b) < 0.16) return { ...site, error: 'Choose two distinct wall endpoints.' };
   const shape = buildingFootprint({ ...site, type });
   if (!hasConstructionAccess(state, site)) return borderError(site);
-  const { navigation } = state.world;
+  const { world } = state;
+  const { navigation } = world;
+  const insideMap = (point) => navigation.inBounds({ x: point.x - shape.radius, z: point.z - shape.radius })
+    && navigation.inBounds({ x: point.x + shape.radius, z: point.z + shape.radius });
+  if (!insideMap(shape.a) || !insideMap(shape.b)) return { ...site, error: 'Fit the whole structure inside the map.' };
+  if (type === 'shipyard') {
+    if (world.shoreDistance(site.x, site.z) > -shape.radius - 0.5) {
+      return { ...site, error: 'Place the Shipyard in open water, clear of the shore.' };
+    }
+    if (launchPoints(state, { ...site, type }, 'frigate').next().done) {
+      return { ...site, error: 'Leave enough open water for ships to launch.' };
+    }
+    site.biome = 'plains';
+  } else if (!dryFootprint(world, shape)) return { ...site, error: 'This structure needs dry land.' };
   if (navigation.intersects(shape.a, shape.b, shape.radius, (other) => other.kind === 'ridge')) {
     return { ...site, error: 'Uncrossable ridge. Look for a pass.' };
   }
@@ -598,8 +748,9 @@ export function buildingSite(state, type, point) {
   const within = (gap) => (other) => overlapsStructure(other)
     && segmentGap(shape.a, shape.b, other.a, other.b) < shape.radius + other.radius + gap(other) - 1e-7;
   const blocked = (gap) => navigation.intersects(shape.a, shape.b, shape.radius + BUILDING_LANE, within(gap))
-    || [...state.factions.values()].some((faction) => faction.buildings.some((building) =>
-      isBlueprint(building) && within(gap)(buildingFootprint(building))));
+    || [...state.factions.values()].some((faction) => faction.buildings.some((building) => building.citadel
+      ? building.citadel.occupied.some((other) => shapesOverlap(shape, other))
+      : isBlueprint(building) && within(gap)(buildingFootprint(building))));
   if (blocked(() => siteClearance)) return { ...site, error: 'This site is occupied. Leave room between structures.' };
   if (blocked((other) => (type === 'wall' || other.kind === 'wall' ? siteClearance : BUILDING_LANE))) {
     return { ...site, error: 'Too close to another structure. Leave a lane for vehicles.' };
@@ -673,6 +824,7 @@ export function wallStrokeSites(state, points) {
 
 export function buildingLineSites(state, type, start, end) {
   if (type === 'wall') return wallStrokeSites(state, [start, end]);
+  if (type === 'citadel') return [buildingSite(state, type, end)];
   const { deposit, cost } = BUILDINGS[type];
   const dx = end.x - start.x;
   const dz = end.z - start.z;
@@ -722,7 +874,7 @@ function constructionFunding(state, type, site, workers) {
   }
   const reach = constructionReach({ ...site, type });
   const travelTime = workers.length
-    ? Math.min(...workers.map((worker) => Math.max(0, distance(worker, site) - reach) / UNITS.rover.speed))
+    ? Math.min(...workers.map((worker) => Math.max(0, (site.citadel ? nearestCitadelEdge(worker, site.citadel.walls).gap : distance(worker, site)) - reach) / UNITS.rover.speed))
     : 0;
   const seconds = travelTime + buildDuration(state, type, site) / Math.max(1, workers.length);
   // Use current production, capped by remaining deposits, over the expected time to finish.
@@ -801,8 +953,11 @@ export function orderBuilding(state, type, point, rovers, append = false, buildA
     const error = fundingMessage(constructionFunding(state, type, site, workers));
     if (error) return error;
   }
-  const building = { id: state.nextId++, factionId: state.country, type, ...site, biome: state.world.sample(site.x, site.z),
+  const building = { id: state.nextId++, factionId: state.country, type, ...site, biome: site.biome ?? state.world.sample(site.x, site.z),
     progress: 0, paidProgress: 0, health: 0 };
+  if (building.citadel) {
+    for (const shape of building.citadel.occupied) shape.entity = building;
+  }
   if (BUILDINGS[type].trains) {
     building.queue = [];
     building.rallyPoints = [];
@@ -853,6 +1008,7 @@ function discardBuilding(state, building) {
   }
   state.buildings.splice(state.buildings.indexOf(building), 1);
   state.world.navigation.removeStructure(building);
+  state.world.citadels.delete(building);
 }
 
 export function trainingQueue(state, facility = state.buildings[0]) {
@@ -866,6 +1022,32 @@ export function trainingTime(type, facility) {
 export function availableCrew(state) {
   const training = state.buildings.reduce((total, building) => total + (trainingQueue(state, building)?.length ?? 0), 0);
   return Math.max(0, state.population - state.units.length - training);
+}
+
+export function constructionMetalCommitted(state) {
+  const assigned = new Set();
+  for (const unit of state.units) {
+    if (unit.type !== 'rover' || unit.health <= 0) continue;
+    if (unit.order?.kind === 'build') assigned.add(unit.order.building);
+    for (const order of unit.queuedOrders) {
+      if (order.kind === 'build') assigned.add(order.building);
+    }
+  }
+  let committed = 0;
+  for (const building of state.buildings) {
+    if (building.progress < 1 && assigned.has(building)) {
+      committed += (BUILDINGS[building.type].cost.metal ?? 0) * (1 - (building.paidProgress ?? 1));
+    }
+  }
+  return committed;
+}
+
+export function trainingResourceError(state, cost, committedMetal = constructionMetalCommitted(state)) {
+  if (!canAfford(state, cost)) return 'Insufficient resources to recruit this unit.';
+  if (cost.metal > 0 && state.resources.metal - committedMetal + 1e-8 < cost.metal) {
+    return 'Metal is committed to construction. Wait for more metal or cancel a construction order.';
+  }
+  return null;
 }
 
 export function queueUnit(state, type, quantity = 1, facility = state.buildings[0]) {
@@ -882,8 +1064,14 @@ export function queueTraining(state, type, quantity, facilities) {
   const available = availableCrew(state);
   if (available <= 0) return { error: 'No colonists available to crew another unit.' };
   const limit = Math.min(Math.ceil(quantity) * ready.length, available);
+  const committedMetal = constructionMetalCommitted(state);
   let count = 0;
-  while (count < limit && canAfford(state, definition.cost)) {
+  while (count < limit) {
+    const error = trainingResourceError(state, definition.cost, committedMetal);
+    if (error) {
+      if (!count) return { error };
+      break;
+    }
     const facility = ready[count % ready.length];
     spend(state, definition.cost);
     trainingQueue(state, facility).push({ type, remaining: trainingTime(type, facility) });
@@ -913,6 +1101,30 @@ export function orderCommandUpgrade(state) {
   command.upgrade = { tier, remaining: upgrade.time };
   log(state, `Upgrading Command to Tier ${tier}.`);
   return null;
+}
+
+export function orderCitadelShield(state, citadel) {
+  if (!state.world.citadels.has(citadel) || citadel.factionId !== state.country || citadel.health <= 0) {
+    return 'Select an operational Citadel.';
+  }
+  if (citadel.shield) return 'This Citadel already has a shield.';
+  if (citadel.shieldUpgrade) return 'Shield installation is already in progress.';
+  if (!canAfford(state, CITADEL_SHIELD.cost)) return 'Insufficient resources for the Citadel Shield.';
+  spend(state, CITADEL_SHIELD.cost);
+  citadel.shieldUpgrade = { remaining: CITADEL_SHIELD.time };
+  log(state, 'Installing the Citadel Shield.');
+  return null;
+}
+
+function advanceShieldInstallations(state, dt) {
+  for (const citadel of state.world.citadels) {
+    if (citadel.factionId !== state.country || !citadel.shieldUpgrade || citadel.health <= 0) continue;
+    citadel.shieldUpgrade.remaining -= dt;
+    if (citadel.shieldUpgrade.remaining > 1e-8) continue;
+    citadel.shieldUpgrade = null;
+    citadel.shield = { health: CITADEL_SHIELD.health, powered: false, hitAt: -Infinity, impacts: [] };
+    log(state, 'Citadel Shield installed.');
+  }
 }
 
 function operationalUplink(state, uplink) {
@@ -950,6 +1162,7 @@ export function orderResearch(state, id) {
   if (command.tier < definition.tier) return `Upgrade to Tier ${definition.tier} to begin research.`;
   if (command.health <= 0) return 'Repair the Command Center before starting research.';
   if (state.research.has(id)) return 'This project is already complete.';
+  if (definition.requires && !state.research.has(definition.requires)) return `Research ${RESEARCH[definition.requires].name} first.`;
   if (state.researchProject) return 'Another research project is already in progress.';
   if (!canAfford(state, definition.cost)) return 'Insufficient resources for this project.';
   spend(state, definition.cost);
@@ -1057,6 +1270,7 @@ function retreatDestination(state, unit, other) {
     for (let length = 1; length <= Math.min(bestDistance, MAP_WIDTH); length += 1) {
       const point = { x: unit.x + Math.cos(angle) * length, z: unit.z + Math.sin(angle) * length };
       if (point.x < MAP_MIN_X || point.x > MAP_MAX_X || point.z < MAP_MIN_Z || point.z > MAP_MAX_Z) break;
+      if (!canTravelAt(state.world, unit.type, point)) continue;
       const owner = territoryOwner(state.world, point);
       if (owner === other) continue;
       if (!owner || owner === state.country) {
@@ -1066,7 +1280,7 @@ function retreatDestination(state, unit, other) {
       break;
     }
   }
-  return best ?? state.home;
+  return best ?? (UNITS[unit.type].naval ? unit : state.home);
 }
 
 function retreatUnit(state, unit, other) {
@@ -1111,19 +1325,106 @@ function trackMilitaryTerritory(state, unit, order) {
 }
 
 function advanceUnit(state, unit, target, dt, range, reachCheck, order = unit.order) {
+  if (unit.wallPosition || target.citadelDeck) {
+    const moved = advanceCitadelInfantry(state, unit, target, dt, range, order);
+    if (moved !== null) return moved;
+  }
+  return advanceGroundUnit(state, unit, target, dt, range, reachCheck, order);
+}
+
+function onCitadelWall(unit) {
+  return (unit?.wallPosition?.stairProgress ?? 0) >= 0.6 ? unit.wallPosition.building : null;
+}
+
+function advanceCitadelInfantry(state, unit, target, dt, range, order) {
+  const { world } = state;
+  const destination = target.citadelDeck;
+  if (unit.wallPosition && !world.citadels.has(unit.wallPosition.building)) unit.wallPosition = null;
+  const current = unit.wallPosition;
+  const building = current?.building ?? destination;
+  if (!building) return null;
+  if (!world.citadels.has(building) || building.factionId !== unit.factionId || !['infantry', 'sentinel'].includes(unit.type)) return true;
+  if (current?.stairProgress === 1 && order?.kind === 'attack'
+    && distance(unit, target) <= range && canFireAt(state, unit, target)) return false;
+
+  const layout = building.citadel;
+  const deckGoal = destination === building ? nearestCitadelEdge(target, layout.border) : null;
+  const walking = current?.stairProgress === 1 && !current.stair;
+  if (!unit.wallRoute || unit.wallRoute.target !== target || unit.wallRoute.building !== building) {
+    const chooseStair = (goal) => layout.stairs.reduce((best, next) => !best || goal(next) < goal(best) ? next : best, null);
+    // Units halfway up a stair reverse or finish that flight before taking another route.
+    const stair = current?.stair ?? (!current
+      ? chooseStair((next) => distance(unit, next.foot) + distance(next.top, deckGoal.point))
+      : !deckGoal ? chooseStair((next) => distance(unit, next.top) + distance(next.foot, target)) : null);
+    unit.wallRoute = { target, building, stair, deckGoal, points: null };
+  }
+  const route = unit.wallRoute;
+  if (!current) {
+    if (!advanceGroundUnit(state, unit, route.stair.foot, dt, 0.08, null, order)) return false;
+    unit.wallPosition = { building, stair: route.stair, stairProgress: 0, edge: route.stair.edge };
+    unit.route = null;
+    return false;
+  }
+  const speed = UNITS[unit.type].speed;
+  if (!walking) {
+    const stair = current.stair;
+    const direction = deckGoal ? 1 : -1;
+    const progress = clamp(current.stairProgress + dt * speed * 0.78 / distance(stair.top, stair.foot) * direction, 0, 1);
+    current.stairProgress = progress;
+    unit.x = stair.foot.x + (stair.top.x - stair.foot.x) * progress;
+    unit.z = stair.foot.z;
+    unit.heading = (stair.top.x > stair.foot.x ? 1 : -1) * direction * Math.PI / 2;
+    if (progress === 0 && direction < 0) { unit.wallPosition = null; unit.wallRoute = null; }
+    if (progress === 1) { current.stair = null; route.points = null; }
+    return false;
+  }
+  const finish = route.deckGoal?.point ?? route.stair.top;
+  const finishEdge = route.deckGoal?.edge.index ?? route.stair.edge;
+  route.points ??= citadelDeckRoute(layout, unit, current.edge, finish, finishEdge);
+  let remaining = speed * dt;
+  while (route.points.length && remaining > 0) {
+    const next = route.points[0];
+    const gap = distance(unit, next);
+    if (gap > 0) {
+      const step = Math.min(gap, remaining);
+      const dx = next.x - unit.x;
+      const dz = next.z - unit.z;
+      unit.x += dx * step / gap;
+      unit.z += dz * step / gap;
+      unit.heading = Math.atan2(dx, dz);
+      remaining -= step;
+    }
+    if (distance(unit, next) < 1e-6) route.points.shift();
+    current.edge = nearestCitadelEdge(unit, layout.border).edge.index;
+  }
+  if (route.points.length) return false;
+  if (deckGoal) return true;
+  current.stair = route.stair;
+  return false;
+}
+
+// Where troops may set foot under an order. AI armies also keep out of countries they are at peace with.
+function borderPass(state, order) {
   const { world, country, diplomacy } = state;
-  const military = isMilitary(unit);
   const plannedAI = state.controller === 'ai' && (order?.patrol || order?.intentFaction || order?.kind === 'attack');
-  const allowed = military ? (point) => {
+  return (point) => {
     const owner = territoryOwner(world, point);
     if (!owner || owner === country || owner === order?.fromFaction) return true;
     if (protectedBorder(state, owner)) return false;
     return !plannedAI || owner === order?.intentFaction || diplomacy.canAttack(country, owner);
-  } : null;
+  };
+}
+
+function advanceGroundUnit(state, unit, target, dt, range, reachCheck, order) {
+  const { world } = state;
+  const military = isMilitary(unit);
+  const allowed = military ? borderPass(state, order) : null;
   const canReach = reachCheck ?? (['attack', 'build', 'repair', 'harvest', 'capture'].includes(order?.kind)
     ? (point) => world.navigation.clearShot(point, target) : null);
   const radius = unitHitRadius(unit.type);
-  const speed = UNITS[unit.type].speed;
+  const definition = UNITS[unit.type];
+  const speed = definition.swimSpeed && world.isWater(unit.x, unit.z) ? definition.swimSpeed
+    : Math.min(definition.speed, order?.pace ?? Infinity);
   const neighbors = nearbyUnits(state, unit, speed * dt + 4, unit);
   const traffic = neighbors.length ? (from, to) => unitInPath(neighbors, from, to, radius) : null;
   if (order?.kind === 'move' && distance(unit, target) < 2) {
@@ -1138,18 +1439,31 @@ function advanceUnit(state, unit, target, dt, range, reachCheck, order = unit.or
 
 function travelEntity(world, entity, target, dt, time, speed, clearance, range, allowed, canReach, traffic) {
   const { navigation } = world;
+  const definition = UNITS[entity.type];
+  const territoryAllows = allowed;
+  if (world.hasWater && !definition?.swimSpeed) {
+    allowed = (point) => canTravelAt(world, entity.type, point) && (!territoryAllows || territoryAllows(point));
+  }
   const arrived = () => distance(entity, target) <= range + 0.0001 && (!canReach || canReach(entity));
   if (arrived()) return true;
   let route = entity.route;
-  if (!route || distance(route.goal, target) > 1.25 || (!route.reaches && route.revision !== navigation.revision)
-    || (!route.points.length && (route.reaches || time >= route.retryAt))) {
-    let found = navigation.route(entity, target, clearance, range, allowed, canReach);
+  const shifted = route ? distance(route.goal, target) : Infinity;
+  // A search that finds no way through covers the whole map, so failed ones wait longer each time before trying again.
+  // A distant target may drift a little before the way there needs planning again.
+  const searchAgain = !route || (route.reaches ? shifted > Math.max(1.25, distance(entity, target) * 0.12) || !route.points.length
+    : shifted > 12 || (time >= route.recheckAt && (shifted > 1.25 || route.openings !== navigation.openings))
+      || (time >= route.retryAt && !route.points.length));
+  if (searchAgain) {
+    const water = definition?.swimSpeed ? undefined : Boolean(definition?.naval);
+    let found = navigation.route(entity, target, clearance, range, allowed, canReach, null, water);
     // A boxed-in rover may squeeze through gaps that look open but are narrower than its full clearance.
     if (!found.reaches && entity.type === 'rover' && clearance > ROVER_SQUEEZE_CLEARANCE) {
       const squeeze = navigation.route(entity, target, ROVER_SQUEEZE_CLEARANCE, range, allowed, canReach);
       if (squeeze.reaches) found = { ...squeeze, clearance: ROVER_SQUEEZE_CLEARANCE };
     }
-    route = { ...found, goal: { x: target.x, z: target.z }, revision: navigation.revision, retryAt: time + 4 };
+    const failures = found.reaches ? 0 : shifted <= 12 ? (route?.failures ?? 0) + 1 : 1;
+    route = { ...found, goal: { x: target.x, z: target.z }, openings: navigation.openings, failures,
+      retryAt: time + 4 * 2 ** Math.min(3, Math.max(0, failures - 1)), recheckAt: time + Math.min(8, Math.max(0, failures - 1) * 2) };
     entity.route = route;
   }
   let travel = speed * dt;
@@ -1200,6 +1514,134 @@ function travelEntity(world, entity, target, dt, time, speed, clearance, range, 
 }
 
 const constructionReach = (building) => Math.max(1.5, buildingFootprint(building).radius + unitClearance('rover') + 0.26);
+
+function approachConstruction(state, unit, building, dt, order) {
+  const citadel = building.citadel;
+  if (!citadel) {
+    const shape = isBlueprint(building) ? buildingFootprint(building) : null;
+    const canReach = shape ? (point) => !insideFootprint(unit, point, shape) && state.world.navigation.clearShot(point, building) : null;
+    return advanceUnit(state, unit, building, dt, constructionReach(building), canReach, order);
+  }
+  if (isBlueprint(building)) {
+    // Heavy equipment can grade from the verge before the rover moves up to the cleared wall.
+    if (citadelGroundDepth(unit.x, unit.z, citadel) >= -7) return true;
+    return advanceUnit(state, unit, building, dt, 26, (point) => citadelGroundDepth(point.x, point.z, citadel) >= -7, order);
+  }
+  const { navigation } = state.world;
+  if (unit.constructionTarget?.building !== building || (unit.route && !unit.route.reaches && !unit.route.points.length)) {
+    const candidates = citadel.walls.map((edge) => nearestCitadelEdge(unit, [edge])).sort((a, b) => a.gap - b.gap);
+    const index = unit.constructionTarget?.building === building ? (unit.constructionTarget.index + 1) % candidates.length : 0;
+    unit.constructionTarget = { building, index, point: candidates[index].point };
+  }
+  const { point } = unit.constructionTarget;
+  const canReach = (from) => !citadel.occupied.some((shape) => insideFootprint(unit, from, shape)) && navigation.clearShot(from, building, point);
+  return advanceUnit(state, unit, point, dt, CITADEL_WALL_RADIUS + unitClearance(unit.type) + 0.54, canReach, order);
+}
+
+function nearestClearSite(point, suitable) {
+  // Try close half-tile positions first. Expand in map units so a dense base does not stop earthwork.
+  for (let radius = 0.5; radius <= Math.hypot(MAP_WIDTH, MAP_DEPTH); radius += radius < 12 ? 0.5 : 1) {
+    const steps = Math.max(8, Math.ceil(2 * Math.PI * radius));
+    for (let i = 0; i < steps; i++) {
+      const angle = i * 2 * Math.PI / steps;
+      const candidate = { x: Math.round((point.x + Math.cos(angle) * radius) * 2) / 2,
+        z: Math.round((point.z + Math.sin(angle) * radius) * 2) / 2 };
+      if (suitable(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function shiftedFootprint(entity, point) {
+  const destination = { ...entity, ...point };
+  if (entity.wall) {
+    const shift = ({ x, z }) => ({ x: x + point.x - entity.x, z: z + point.z - entity.z });
+    destination.wall = { a: shift(entity.wall.a), b: shift(entity.wall.b) };
+  }
+  return destination;
+}
+
+function gradeCitadelSite(state, building) {
+  const { world, factions, hostiles } = state;
+  const { navigation } = world;
+  const layout = building.citadel;
+  building.baseHeight = citadelFoundationHeight(world, layout);
+  building.rampHeight = world.elevation(layout.ramp.b.x, layout.ramp.b.z);
+  world.earthworks.push({ x: building.x, z: building.z, baseHeight: building.baseHeight, rampHeight: building.rampHeight,
+    citadel: { center: layout.center, ramp: { a: layout.ramp.a, b: layout.ramp.b } } });
+  navigation.cutRidges((ridge) => citadelRidgeCuts(ridge, layout));
+
+  for (const node of world.gatherables) {
+    if (!(node.surface > 0) || citadelGroundDepth(node.x, node.z, layout) < -(node.radius ?? 0)) continue;
+    node.surface = 0;
+    navigation.removeStructure(node);
+    world.harvestedGatherables.push(node);
+  }
+  for (const hive of hostiles) {
+    if (hive.kind === 'hive' && hive.health > 0 && citadelGroundDepth(hive.x, hive.z, layout) >= -HIVE_RADIUS) destroyHive(state, hive);
+  }
+
+  const colonies = [...factions.values()];
+  const structures = colonies.flatMap((faction) => faction.buildings);
+  const units = [...colonies.flatMap((faction) => faction.units).filter((unit) => unit.health > 0),
+    ...hostiles.filter((enemy) => enemy.kind !== 'hive' && enemy.health > 0)];
+  const mustMove = (shape) => layout.occupied.some((part) => shapesOverlap(part, shape));
+  const blocked = (shape, entity, spacing = 0) => {
+    const { a, b, radius } = shape;
+    const inBounds = (point) => navigation.inBounds({ x: point.x - radius, z: point.z - radius })
+      && navigation.inBounds({ x: point.x + radius, z: point.z + radius });
+    return !inBounds(a) || !inBounds(b) || mustMove(shape)
+      || !dryFootprint(world, shape)
+      || navigation.intersects(a, b, radius + spacing, (other) => other.entity !== entity)
+      || structures.some((other) => other !== entity && (isBlueprint(other) || other.citadel)
+        && buildingFootprints(other).some((footprint) => shapesOverlap(shape, footprint, spacing)));
+  };
+  let moved = 0;
+  const shiftedDeposits = new Map();
+  const moveDeposit = (deposit, point) => {
+    shiftedDeposits.set(deposit, { x: point.x - deposit.x, z: point.z - deposit.z });
+    Object.assign(deposit, point);
+  };
+  const extractors = new Set();
+  for (const other of structures) {
+    if (other.deposit) extractors.add(other.deposit);
+    if (other.citadel || !mustMove(buildingFootprint(other))) continue;
+    const clear = nearestClearSite(other, (point) => {
+      const shape = buildingFootprint(shiftedFootprint(other, point));
+      return !blocked(shape, other, other.wall ? siteClearance : BUILDING_LANE)
+        && !units.some((unit) => pointSegmentDistance(unit, shape.a, shape.b) < shape.radius + 1);
+    });
+    if (!clear) continue;
+    navigation.removeStructure(other);
+    const destination = shiftedFootprint(other, clear);
+    Object.assign(other, destination);
+    if (other.deposit) moveDeposit(other.deposit, clear);
+    if (!isBlueprint(other)) navigation.addStructure(other, buildingFootprint(other));
+    moved++;
+  }
+  for (const site of [...world.deposits, ...world.outposts]) {
+    if (extractors.has(site) || !mustMove({ a: site, b: site, radius: 0.85 })) continue;
+    const clear = nearestClearSite(site, (point) => !blocked({ a: point, b: point, radius: 0.85 }, site));
+    if (clear) moveDeposit(site, clear);
+  }
+  for (const unit of units) {
+    const radius = UNITS[unit.type] ? unitClearance(unit.type) : 0.9;
+    if (mustMove({ a: unit, b: unit, radius })) {
+      const clear = nearestClearSite(unit, (point) => !blocked({ a: point, b: point, radius }, unit)
+        && !units.some((other) => other !== unit && distance(other, point) < radius + 0.9));
+      if (clear) {
+        Object.assign(unit, clear);
+        if (unit.factionId) unit.territory = territoryOwner(world, unit);
+      }
+    }
+    for (const order of [unit.order, ...(unit.queuedOrders ?? [])]) {
+      const shift = order?.kind === 'harvest' && shiftedDeposits.get(order.deposit);
+      if (shift) { order.x += shift.x; order.z += shift.z; }
+    }
+    unit.route = null;
+  }
+  if (moved) log(state, `Citadel earthwork moved ${moved} ${moved === 1 ? 'structure' : 'structures'} clear of the perimeter.`);
+}
 
 export function orderFactionAttack(state, units, target, append = false) {
   const enemy = state.factions.get(target?.factionId);
@@ -1310,7 +1752,8 @@ function progressOrder(state, unit, order, dt) {
   switch (order.kind) {
     case 'move':
     case 'withdraw':
-      return advanceUnit(state, unit, order, dt, order.kind === 'withdraw' ? 0 : 0.06);
+      return !canTravelAt(state.world, unit.type, order)
+        || advanceUnit(state, unit, order, dt, order.kind === 'withdraw' ? 0 : 0.06);
     case 'harvest': {
       const { deposit } = order;
       if (deposit.surface > 0 && order.remaining > 0) {
@@ -1325,15 +1768,14 @@ function progressOrder(state, unit, order, dt) {
       const building = order.building;
       if (building.progress === 1) return true;
       if (!hasConstructionAccess(state, building)) return false;
-      const shape = isBlueprint(building) ? buildingFootprint(building) : null;
-      const canReach = shape ? (point) => !insideFootprint(unit, point, shape) && state.world.navigation.clearShot(point, building) : null;
-      if (!advanceUnit(state, unit, building, dt, constructionReach(building), canReach, order)) return false;
+      if (!approachConstruction(state, unit, building, dt, order)) return false;
       return construct(state, unit, building, dt);
     }
     case 'repair': {
       const { building } = order;
       const maximum = maxBuildingHealth(building);
-      if (building.health < maximum && advanceUnit(state, unit, building, dt, constructionReach(building), undefined, order)) {
+      if (building.health < maximum && (building.citadel ? approachConstruction(state, unit, building, dt, order)
+        : advanceUnit(state, unit, building, dt, constructionReach(building), undefined, order))) {
         unit.work = 'repair';
         building.health = Math.min(maximum, building.health + dt * 12);
       }
@@ -1342,9 +1784,25 @@ function progressOrder(state, unit, order, dt) {
     case 'attack': {
       const weapon = UNITS[unit.type].combat;
       if (!weapon || !mayEngage(state, order.target)) return true;
-      advanceUnit(state, unit, order.target, dt, weapon.range - 0.04);
+      const aim = weaponTarget(unit, order.target);
+      if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, order.target, aim)) {
+        advanceUnit(state, unit, aim, dt, weapon.range - 0.04, (point) => state.world.navigation.clearShot(point, order.target, aim));
+      }
       return false;
     }
+    case 'attackMove': {
+      if (engageNearby(state, unit, dt, order, null)) return false;
+      if (!advanceUnit(state, unit, order, dt, 0.06)) return false;
+      if (!order.loop) return true;
+      // Patrols walk back and forth between the two ends of the route.
+      const { x, z } = order;
+      Object.assign(order, order.loop);
+      order.loop = { x, z };
+      unit.route = null;
+      return false;
+    }
+    case 'hold':
+      return false;
     case 'capture': {
       const relay = order.target;
       if (relay.owner || unit.type !== 'rover') return true;
@@ -1353,7 +1811,8 @@ function progressOrder(state, unit, order, dt) {
       order.remaining -= dt;
       if (order.remaining > 1e-8) return false;
       relay.owner = state.country;
-      log(state, `${relay.name} captured. Area survey online.`);
+      relay.raid = 0;
+      log(state, `${relay.name} captured. It now supplies metal and energy.`);
       return true;
     }
     default:
@@ -1363,7 +1822,7 @@ function progressOrder(state, unit, order, dt) {
 
 function construct(state, unit, building, dt) {
   const blueprint = isBlueprint(building);
-  const shape = blueprint ? buildingFootprint(building) : null;
+  const shapes = blueprint ? buildingFootprints(building) : null;
   if (blueprint && building.trees) {
     // Any builder that arrives while trees still stand in the footprint clears them first.
     const standing = building.trees.filter((tree) => tree.surface > 0);
@@ -1377,7 +1836,7 @@ function construct(state, unit, building, dt) {
     building.trees = undefined;
   }
   if (blueprint) {
-    building.blockedFootprint = unitsInFootprint(state, shape);
+    building.blockedFootprint = !building.citadel && shapes.some((shape) => unitsInFootprint(state, shape));
     if (building.blockedFootprint) return false;
     if (building.fundingRetryAt > state.time) return false;
     const crew = state.units.filter((worker) => {
@@ -1408,12 +1867,21 @@ function construct(state, unit, building, dt) {
   }
   if (work <= 0) return false;
   if (blueprint) {
+    if (building.citadel) gradeCitadelSite(state, building);
     building.health = maxBuildingHealth(building);
-    state.world.navigation.addStructure(building, shape);
+    state.world.navigation.addStructure(building, building.citadel ? [...building.citadel.walls, ...building.citadel.stairShapes] : shapes);
   }
   unit.work = 'build';
   building.progress = remaining - work < 1e-10 ? 1 : building.progress + work;
-  if (building.progress === 1) log(state, `${BUILDINGS[building.type].name} online.`);
+  if (building.progress === 1) {
+    if (building.citadel) {
+      const { world } = state;
+      world.citadels.add(building);
+      world.navigation.revision++;
+      world.navigation.openings++;
+    }
+    log(state, `${BUILDINGS[building.type].name} online.`);
+  }
   return building.progress === 1;
 }
 
@@ -1436,13 +1904,135 @@ function progressRoverAssist(state, unit, order, dt) {
   else if (progressOrder(state, unit, task, dt)) finishUnitOrder(leader);
 }
 
+// True when a unit may chase a target to this spot without straying across a border it has no business crossing.
+function mayPursue(state, point) {
+  const owner = territoryOwner(state.world, point);
+  return !owner || owner === state.country || state.diplomacy.canAttack(state.country, owner);
+}
+
+function enemyTargets(state) {
+  return state.diplomacy.wars(state.country).flatMap((pair) => {
+    const enemy = state.factions.get(pair.factions.find((id) => id !== state.country));
+    return enemy.defeat ? [] : [...enemy.units, ...enemy.buildings.filter((building) => building.type !== 'wall' && !isBlueprint(building))];
+  });
+}
+
+// Lower is better: near threats first, then wounded ones, with siege guns preferring structures.
+function targetPriority(state, unit, weapon, target) {
+  const structure = target.progress !== undefined;
+  const armed = structure ? BUILDINGS[target.type].combat : target.factionId ? isMilitary(target) : target.kind !== 'hive';
+  let score = distance(unit, weaponTarget(unit, target)) / weapon.range;
+  score += armed ? structure ? 0.35 : 0 : structure ? 1.5 : 0.9;
+  if (structure && weapon.siege) score -= 1.6;
+  const maximum = structure ? maxBuildingHealth(target) : UNITS[target.type]?.health ?? target.maxHealth ?? target.health;
+  score += 0.35 * target.health / maximum;
+  // Sticking with the current target avoids flickering between equals.
+  return unit.engaged === target ? score - 0.2 : score;
+}
+
+// Finds and closes with a nearby enemy. Weapons fire on their own in progressCombat; this only moves the unit.
+function engageNearby(state, unit, dt, order, leash) {
+  const weapon = UNITS[unit.type].combat;
+  if (!weapon) return false;
+  const post = leash?.post;
+  const allowed = (target) => mayEngage(state, target) && mayPursue(state, target)
+    && (!post || distance(post, target) <= leash.reach + weapon.range);
+  if (!(unit.scanAt > state.time)) {
+    unit.scanAt = state.time + SCAN_INTERVAL + (unit.id % 5) * 0.02;
+    const reach = weapon.range + 4;
+    const nearby = [...enemyTargets(state), ...state.hostiles].filter((target) => target.health > 0
+      && distance(unit, weaponTarget(unit, target)) < reach && allowed(target));
+    unit.engaged = nearby.length ? nearby.reduce((best, target) =>
+      targetPriority(state, unit, weapon, target) < targetPriority(state, unit, weapon, best) ? target : best) : null;
+    if (!unit.engaged && unit.alarm && state.time - unit.alarm.time < 5 && allowed(unit.alarm.source)) unit.engaged = unit.alarm.source;
+  }
+  const target = unit.engaged;
+  if (!target || !allowed(target)) { unit.engaged = null; return false; }
+  const aim = weaponTarget(unit, target);
+  if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, target, aim)) {
+    if (post && distance(post, unit) > leash.reach) { unit.engaged = null; return false; }
+    advanceUnit(state, unit, aim, dt, weapon.range - 0.04, (point) => state.world.navigation.clearShot(point, target, aim), order);
+    // An unreachable target must not pin the unit in place.
+    if (unit.route && !unit.route.reaches && !unit.route.points.length) { unit.engaged = null; unit.scanAt = state.time + 2; return false; }
+  }
+  return true;
+}
+
+// Idle troops defend their ground: they close with intruders, then walk back to where they were posted.
+function standGuard(state, unit, dt) {
+  const post = unit.post;
+  const reach = unit.alarm && state.time - unit.alarm.time < 5 ? ALARM_LEASH : GUARD_LEASH;
+  const guarding = { kind: 'guard' };
+  if (unit.wallPosition) return;
+  if (engageNearby(state, unit, dt, guarding, { post: post ?? unit, reach })) {
+    unit.post ??= { x: unit.x, z: unit.z };
+    return;
+  }
+  if (post && advanceUnit(state, unit, post, dt, 0.3, undefined, guarding)) unit.post = null;
+}
+
+// Sends troops toward a point, engaging anything hostile on the way. With patrol set they keep walking back and forth.
+export function orderAttackMove(state, units, slots, { append = false, patrol = false } = {}) {
+  const troops = units.filter((unit) => unit.health > 0 && isMilitary(unit));
+  if (!troops.length) return 'Select military units first.';
+  const pace = Math.min(...troops.map((unit) => UNITS[unit.type].speed));
+  for (const unit of troops) {
+    const { x, z } = slots.get?.(unit) ?? slots;
+    if (!canTravelAt(state.world, unit.type, { x, z })) continue;
+    setUnitOrder(unit, { kind: 'attackMove', x, z, pace: troops.length > 1 ? pace : undefined,
+      loop: patrol ? { x: unit.x, z: unit.z } : null }, append);
+  }
+  return null;
+}
+
+export function orderHold(units, hold = true) {
+  for (const unit of units) {
+    setUnitOrder(unit, hold && isMilitary(unit) ? { kind: 'hold' } : null);
+    unit.engaged = null;
+  }
+}
+
+const FORMATION_RANK = { vanguard: 0, sentinel: 0, gunboat: 0, infantry: 1, skirmisher: 1, frigate: 2, siege: 2 };
+
+// Ranks a group facing its direction of travel: armour in front, guns behind, unarmed units at the back.
+export function formationSlots(units, point) {
+  const slots = new Map();
+  if (units.length === 1) return slots.set(units[0], { x: point.x, z: point.z });
+  const centre = { x: units.reduce((sum, unit) => sum + unit.x, 0) / units.length, z: units.reduce((sum, unit) => sum + unit.z, 0) / units.length };
+  const gap = distance(centre, point);
+  const forward = gap > 0.5 ? { x: (point.x - centre.x) / gap, z: (point.z - centre.z) / gap } : { x: 0, z: 1 };
+  const across = { x: -forward.z, z: forward.x };
+  const side = (unit) => (unit.x - centre.x) * across.x + (unit.z - centre.z) * across.z;
+  const rank = (unit) => FORMATION_RANK[unit.type] ?? 3;
+  const spacing = Math.max(0.92, ...units.map((unit) => unitHitRadius(unit.type) * 2 + 0.13));
+  const width = Math.min(units.length, Math.max(3, Math.ceil(Math.sqrt(units.length * 2))));
+  const ordered = [...units].sort((a, b) => rank(a) - rank(b) || side(a) - side(b));
+  const depth = Math.ceil(units.length / width);
+  for (let row = 0; row < depth; row++) {
+    const members = ordered.slice(row * width, (row + 1) * width).sort((a, b) => side(a) - side(b));
+    const back = ((depth - 1) / 2 - row) * spacing;
+    members.forEach((unit, column) => {
+      const lateral = (column - (members.length - 1) / 2) * spacing;
+      slots.set(unit, {
+        x: clamp(point.x + forward.x * back + across.x * lateral, MAP_MIN_X + 0.1, MAP_MAX_X - 0.1),
+        z: clamp(point.z + forward.z * back + across.z * lateral, MAP_MIN_Z + 0.1, MAP_MAX_Z - 0.1),
+      });
+    });
+  }
+  return slots;
+}
+
 function progressOrders(state, dt) {
   const assistants = [];
   for (const unit of state.units) {
     if (isMilitary(unit)) trackMilitaryTerritory(state, unit, unit.order);
     unit.work = null;
     const order = unit.order;
-    if (!order) continue;
+    if (!order) {
+      if (isMilitary(unit) && unit.health > 0) standGuard(state, unit, dt);
+      continue;
+    }
+    unit.post = null;
     if (order.kind === 'assist') assistants.push(unit);
     else if (progressOrder(state, unit, order, dt) && unit.order === order) finishUnitOrder(unit);
   }
@@ -1456,7 +2046,7 @@ function mayEngage(state, target) {
 
 function leaveUnitRemains(state, unit) {
   state.world.unitRemains.push({ type: unit.type ?? unit.kind, factionId: unit.factionId,
-    x: unit.x, z: unit.z, heading: unit.heading ?? 0, expiresAt: state.time + UNIT_REMAINS_LIFETIME });
+    ...combatPosition(unit), heading: unit.heading ?? 0, expiresAt: state.time + UNIT_REMAINS_LIFETIME });
 }
 
 function checkDefeat(colony) {
@@ -1490,15 +2080,97 @@ function checkDefeat(colony) {
 
 export const STRUCTURE_SMALL_ARMS_FACTOR = 0.35;
 
+function absorbCitadelFire(state, attacker, target, aim, weapon) {
+  const { world } = state;
+  let closest;
+  for (const building of world.citadels) {
+    const shield = building.shield;
+    if (!shield?.powered || shield.health <= 0 || building.health <= 0 || building.factionId === attacker.factionId) continue;
+    const entry = citadelShieldEntry(attacker, aim, building.citadel);
+    if (entry && (!closest || entry.fraction < closest.entry.fraction)) closest = { building, shield, entry };
+  }
+  if (!closest) return null;
+  const { building, shield, entry: { x, z, fraction } } = closest;
+  const absorbed = Math.min(shield.health, weapon.damage);
+  shield.health -= absorbed;
+  shield.hitAt = state.time;
+  const towerPad = ['tower', 'bastion'].includes(attacker.type) && citadelAt(world, attacker) ? CITADEL_TOWER_PAD : 0;
+  const muzzle = citadelSurface(world, attacker) + towerPad + (attacker.progress === undefined ? 0.79 : 1.43);
+  const targetHeight = citadelSurface(world, combatPosition(target, aim)) + 0.48;
+  const height = clamp(muzzle + (targetHeight - muzzle) * fraction,
+    building.baseHeight + CITADEL_SHIELD_BASE, building.baseHeight + CITADEL_SHIELD_WALL_TOP);
+  shield.impacts.push({ x, z, height, time: state.time + (weapon.shell ?? 0) });
+  if (shield.impacts.length > 12) shield.impacts.shift();
+  reportUnderAttack(state, attacker, building.factionId);
+  return { building, point: { x, z, height }, remaining: weapon.damage - absorbed };
+}
+
+function reportUnderAttack(state, attacker, victimId) {
+  const victim = state.factions.get(victimId);
+  if (victim) {
+    victim.lastAttackedAt = state.time;
+    victim.lastAttackSource = { x: attacker.x, z: attacker.z };
+  }
+}
+
 function applyCombatDamage(state, attacker, target, amount) {
   // Structures are armoured: small arms barely scratch them, while shell-firing siege units hit in full.
   const structure = target.progress !== undefined || target.kind === 'hive';
   const smallArms = !(UNITS[attacker.type] ?? BUILDINGS[attacker.type])?.combat?.shell;
-  target.health -= structure && smallArms ? amount * STRUCTURE_SMALL_ARMS_FACTOR : amount;
-  const victim = state.factions.get(target.factionId);
-  if (victim) {
-    victim.lastAttackedAt = state.time;
-    victim.lastAttackSource = { x: attacker.x, z: attacker.z };
+  const armor = target.progress === undefined && target.factionId ? unitArmor(state.factions.get(target.factionId), target) : 1;
+  target.health -= (structure && smallArms ? amount * STRUCTURE_SMALL_ARMS_FACTOR : amount) * armor;
+  target.hurtAt = state.time;
+  if (target.progress === undefined) target.alarm = { source: attacker, time: state.time };
+  reportUnderAttack(state, attacker, target.factionId);
+}
+
+function researchBonus(state, field) {
+  let bonus = 0;
+  for (const id of state.research) bonus += RESEARCH[id][field] ?? 0;
+  return bonus;
+}
+
+export function unitDamage(state, unit) {
+  const base = (UNITS[unit.type] ?? BUILDINGS[unit.type]).combat.damage;
+  return UNITS[unit.type] ? base * RANKS[unit.rank ?? 0].damage * (1 + researchBonus(state, 'damage')) : base;
+}
+
+export function unitArmor(state, unit) {
+  return isMilitary(unit) ? RANKS[unit.rank ?? 0].armor * (1 - researchBonus(state, 'armor')) : 1;
+}
+
+function creditKill(state, attacker, target) {
+  const structure = target.progress !== undefined;
+  if (structure) state.stats.razed++;
+  else state.stats.kills++;
+  if (!UNITS[attacker.type]) return;
+  attacker.kills = (attacker.kills ?? 0) + 1;
+  attacker.experience = (attacker.experience ?? 0) + (structure ? 120 : UNITS[target.type]?.health ?? target.maxHealth ?? 100);
+  while (attacker.rank < HEROIC_RANK && attacker.experience >= RANKS[attacker.rank + 1].experience) {
+    attacker.rank++;
+    attacker.promotedAt = state.time;
+    const maximum = UNITS[attacker.type].health;
+    attacker.health = Math.min(maximum, attacker.health + maximum * 0.3);
+    log(state, `${UNITS[attacker.type].name} promoted to ${RANKS[attacker.rank].name}.`);
+  }
+}
+
+// Heavy shells also catch everything hostile standing close to the impact.
+function applySplash(state, attacker, target, hit, weapon, candidates) {
+  for (const other of candidates) {
+    if (other === target || other.health <= 0 || other.progress !== undefined || distance(other, hit) > weapon.splash) continue;
+    applyCombatDamage(state, attacker, other, unitDamage(state, attacker) * 0.45);
+    if (other.health <= 0) { creditKill(state, attacker, other); reportCombatLoss(state, other); }
+  }
+}
+
+function selfRepair(state, dt) {
+  const nanofabric = state.research.has('fieldRepair');
+  for (const unit of state.units) {
+    const maximum = UNITS[unit.type].health;
+    if (unit.health <= 0 || unit.health >= maximum || !(nanofabric || unit.rank === HEROIC_RANK)) continue;
+    if (state.time - Math.max(unit.hurtAt ?? -Infinity, unit.fired ?? -Infinity) < FIELD_REPAIR_DELAY) continue;
+    unit.health = Math.min(maximum, unit.health + maximum * FIELD_REPAIR_RATE * dt);
   }
 }
 
@@ -1515,6 +2187,7 @@ function reportCombatLoss(state, target) {
   }
   const victim = state.factions.get(target.factionId);
   const building = target.progress !== undefined;
+  victim.stats[building ? 'structuresLost' : 'losses']++;
   if (building || isMilitary(target)) state.diplomacy.reportLoss(state.country, victim.country, building);
   const name = (UNITS[target.type] ?? BUILDINGS[target.type]).name;
   const outcome = target.type === 'command' ? 'disabled' : 'destroyed';
@@ -1525,12 +2198,27 @@ function reportCombatLoss(state, target) {
   if (target.type === 'command' || target.type === 'rover') checkDefeat(victim);
 }
 
+function weaponTarget(source, target) {
+  return target.citadel ? nearestCitadelEdge(source, target.citadel.walls).point : target;
+}
+
+function combatPosition(entity, point = entity) {
+  const position = { x: point.x, z: point.z };
+  if (entity.wallPosition) position.wallPosition = { ...entity.wallPosition };
+  return position;
+}
+
+function canFireAt(state, source, target, aim = weaponTarget(source, target)) {
+  const raised = onCitadelWall(source) ?? onCitadelWall(target) ?? (['tower', 'bastion'].includes(source.type)
+    ? citadelAt(state.world, source) : null);
+  return state.world.navigation.clearShot(source, target, aim, raised);
+}
+
 function progressCombat(state, dt, shots) {
   const opponents = state.diplomacy.wars(state.country).map((pair) =>
     state.factions.get(pair.factions.find((id) => id !== state.country)));
-  const targets = opponents.flatMap((enemy) => [...enemy.units.filter(isMilitary), ...enemy.buildings.filter((building) => building.type !== 'wall')]);
-  const civilianTargets = opponents.flatMap((enemy) => enemy.units.filter((unit) => !isMilitary(unit)));
-  const { navigation } = state.world;
+  const candidates = [...opponents.flatMap((enemy) => [...enemy.units, ...enemy.buildings.filter((building) => building.type !== 'wall')]),
+    ...state.hostiles];
   for (const defender of [...state.units, ...state.buildings]) {
     const weapon = (UNITS[defender.type] ?? BUILDINGS[defender.type]).combat;
     if (!weapon || defender.health <= 0 || (defender.progress ?? 1) < 1) continue;
@@ -1538,24 +2226,38 @@ function progressCombat(state, dt, shots) {
     if (defender.cooldown > 0) continue;
     const orderedTarget = defender.order?.kind === 'attack' ? defender.order.target : null;
     const inRange = (enemy) => enemy.health > 0 && !state.world.defeatedFactions.has(enemy.factionId)
-      && distance(defender, enemy) < weapon.range && navigation.clearShot(defender, enemy);
-    const target = mayEngage(state, orderedTarget) && inRange(orderedTarget) ? orderedTarget
-      : targets.find(inRange) ?? civilianTargets.find(inRange) ?? state.hostiles.find(inRange);
+      && distance(defender, weaponTarget(defender, enemy)) < weapon.range && canFireAt(state, defender, enemy);
+    let target = mayEngage(state, orderedTarget) && inRange(orderedTarget) ? orderedTarget : null;
+    if (!target) {
+      let best = Infinity;
+      for (const enemy of candidates) {
+        // A quick distance check first: line-of-fire tests are far more expensive.
+        if (enemy.health <= 0 || !enemy.citadel && distanceSquared(defender, enemy) >= weapon.range ** 2) continue;
+        const score = targetPriority(state, defender, weapon, enemy);
+        if (score < best && inRange(enemy)) { best = score; target = enemy; }
+      }
+    }
     if (!target) continue;
-    applyCombatDamage(state, defender, target, weapon.damage);
+    const aimPoint = weaponTarget(defender, target);
+    const power = unitDamage(state, defender);
+    const shield = absorbCitadelFire(state, defender, target, aimPoint, { ...weapon, damage: power });
+    const hit = shield?.point ?? combatPosition(target, aimPoint);
+    const damage = shield?.remaining ?? power;
+    if (damage > 0) applyCombatDamage(state, defender, target, damage);
+    if (weapon.splash && !shield) applySplash(state, defender, target, hit, weapon, candidates);
     shots?.push({ weapon: defender.type, source: { x: defender.x, z: defender.z, factionId: defender.factionId },
-      impact: { x: target.x, z: target.z, factionId: target.factionId, destroyed: target.health <= 0 } });
-    const aim = Math.atan2(target.x - defender.x, target.z - defender.z);
+      impact: { x: hit.x, z: hit.z, factionId: shield?.building.factionId ?? target.factionId, destroyed: target.health <= 0 } });
+    const aim = Math.atan2(aimPoint.x - defender.x, aimPoint.z - defender.z);
     if (weapon.shell) {
       defender.aim = aim;
       state.world.shells.push({ type: defender.type, factionId: defender.factionId, aim,
-        from: { x: defender.x, z: defender.z }, to: { x: target.x, z: target.z },
+        from: combatPosition(defender), to: hit,
         fired: state.time, duration: weapon.shell });
     } else defender.heading = aim;
     defender.cooldown = weapon.cooldown;
     defender.fired = state.time;
-    defender.shotTarget = { x: target.x, z: target.z };
-    if (target.health <= 0) reportCombatLoss(state, target);
+    defender.shotTarget = hit;
+    if (target.health <= 0) { creditKill(state, defender, target); reportCombatLoss(state, target); }
   }
 }
 
@@ -1579,7 +2281,8 @@ function progressWildlife(state, dt) {
     const clearance = enemy.kind === 'ancient' ? 0.9 : 0.66;
     const angle = enemy.phase + state.time * 0.13;
     const roam = { x: enemy.den.x + Math.cos(angle) * 8, z: enemy.den.z + Math.sin(angle) * 8 };
-    const patrol = world.navigation.clearLine(enemy.den, roam, clearance, allowed) ? roam : enemy.den;
+    const patrol = world.navigation.clearLine(enemy.den, roam, clearance, (point) => !world.isWater(point.x, point.z)
+      && allowed(point)) ? roam : enemy.den;
     const range = target?.progress !== undefined ? buildingFootprint(target).radius + clearance + 0.3 : 1.75;
     const reached = travelEntity(world, enemy, target ?? patrol, dt, state.time,
       target ? enemy.speed : enemy.speed * 0.52, clearance, target ? range : 0.8, allowed,
@@ -1650,7 +2353,8 @@ function advanceHive(state, hive) {
   hive.nextRaid ??= ALIENS.firstRaidAt;
   if (time < hive.nextRaid) return;
   hive.nextRaid += ALIENS.raidInterval;
-  const size = Math.min(ALIENS.maxRaidSize, ALIENS.firstRaidSize + Math.floor(hive.wave * ALIENS.raidGrowth));
+  const planned = Math.min(ALIENS.maxRaidSize, ALIENS.firstRaidSize + Math.floor(hive.wave * ALIENS.raidGrowth));
+  const size = Math.max(1, Math.round(planned * state.world.difficulty.raids));
   const ancients = hive.wave + 1 >= ALIENS.ancientsFromRaid ? Math.floor(size / 3) : 0;
   hive.wave++;
   for (let index = 0; index < size; index++) {
@@ -1746,8 +2450,13 @@ function advanceColony(state, dt) {
   });
   advanceCommandUpgrade(state, dt);
   advanceResearch(state, dt);
-  const { rates } = productionDetails(state, dt);
-  for (const [resource, rate] of Object.entries(rates)) state.resources[resource] = Math.max(0, state.resources[resource] + rate * dt);
+  advanceShieldInstallations(state, dt);
+  selfRepair(state, dt);
+  const { rates, poweredShields } = productionDetails(state, dt);
+  const income = state.controller === 'ai' ? state.world.difficulty.income : 1;
+  for (const [resource, rate] of Object.entries(rates)) {
+    state.resources[resource] = Math.max(0, state.resources[resource] + rate * (rate > 0 ? income : 1) * dt);
+  }
   for (const building of state.buildings) {
     if (building.progress !== 1 || building.health <= 0 || !building.deposit) continue;
     building.deposit.amount = Math.max(0, building.deposit.amount - dt * buildingOutput(state, building));
@@ -1761,6 +2470,14 @@ function advanceColony(state, dt) {
   }
   for (const facility of state.buildings) {
     if (facility.progress !== 1 || facility.health <= 0) continue;
+    if (facility.shield) {
+      const shield = facility.shield;
+      shield.powered = poweredShields.has(facility);
+      if (shield.powered && shield.health < CITADEL_SHIELD.health) {
+        const seconds = clamp(state.time - shield.hitAt - CITADEL_SHIELD.rechargeDelay, 0, dt);
+        shield.health = Math.min(CITADEL_SHIELD.health, shield.health + CITADEL_SHIELD.rechargeRate * seconds);
+      }
+    }
     if (BUILDINGS[facility.type].trains) advanceTraining(state, facility, dt);
     if (facility.launch) advanceLaunch(state, facility, dt);
   }
@@ -1780,26 +2497,41 @@ function advanceLaunch(state, uplink, dt) {
   log(state, 'Survey Satellite online. Orbital coverage is now active.');
 }
 
+function* launchPoints(state, facility, type) {
+  const { world } = state;
+  const { navigation } = world;
+  const clearance = unitClearance(type);
+  const separation = buildingFootprint(facility).radius + clearance + 0.6;
+  for (let index = 0; index < 16; index++) {
+    const angle = 0.85 + index * Math.PI / 8 + (state.recruited % 4) * 0.17;
+    const candidate = { x: facility.x + Math.sin(angle) * separation, z: facility.z + Math.cos(angle) * separation };
+    if (!navigation.inBounds(candidate) || !canTravelAt(world, type, candidate)) continue;
+    if (UNITS[type].naval && (world.shoreDistance(candidate.x, candidate.z) > -clearance
+      || world.shoreDistance((facility.x + candidate.x) / 2, (facility.z + candidate.z) / 2) > -clearance)) continue;
+    if (!navigation.intersects(facility, candidate, clearance, (shape) => shape.entity !== facility)) yield candidate;
+  }
+}
+
 function advanceTraining(state, facility, dt) {
   const queue = trainingQueue(state, facility);
   const training = queue[0];
   if (!training) return;
   training.remaining = Math.max(0, training.remaining - dt);
   if (training.remaining > 1e-8) return;
-  const separation = buildingFootprint(facility).radius + unitClearance(training.type) + 0.6;
+  const radius = unitHitRadius(training.type);
   let point;
-  for (let index = 0; index < 16; index++) {
-    const angle = 0.85 + index * Math.PI / 8 + (state.recruited % 4) * 0.17;
-    const candidate = { x: facility.x + Math.sin(angle) * separation, z: facility.z + Math.cos(angle) * separation };
-    if (!unitInPath(nearbyUnits(state, candidate, 2), candidate, candidate, unitHitRadius(training.type))
-      && state.world.navigation.inBounds(candidate) && !state.world.navigation.intersects(facility, candidate,
-      unitClearance(training.type), (shape) => shape.entity !== facility)) { point = candidate; break; }
+  for (const candidate of launchPoints(state, facility, training.type)) {
+    if (!unitInPath(nearbyUnits(state, candidate, radius + 2), candidate, candidate, radius)) {
+      point = candidate;
+      break;
+    }
   }
   if (!point) return;
   const recruit = addUnit(state, training.type, point.x, point.z);
   for (const point of facility.rallyPoints) setUnitOrder(recruit, { kind: 'move', ...point }, true);
   queue.shift();
   state.recruited++;
+  state.stats.trained++;
   if (facility.repeatProduction) facility.repeatBacklog.push(training.type);
   const name = facility.type === 'command' ? 'Command' : BUILDINGS[facility.type].name;
   log(state, facility.rallyPoints.length ? `${UNITS[training.type].name} following the rally route.` : `${UNITS[training.type].name} ready at ${name}.`);
@@ -1809,6 +2541,7 @@ function bestConstructionSite(colony, type, rovers) {
   let best;
   let bestScore = -Infinity;
   const scoreSite = (point) => {
+    if (outOfReach(colony, point)) return;
     if (colony.blockedSites?.some((blocked) => distance(blocked, point) < 6)) return;
     const site = buildingSite(colony, type, point);
     if (site.error) return;
@@ -1829,8 +2562,9 @@ function bestConstructionSite(colony, type, rovers) {
       : colony.world.deposits.filter((site) => territoryOwner(colony.world, site) === colony.country);
     for (const site of owned) if (site.type === BUILDINGS[type].deposit) scoreSite(site);
   } else {
-    for (let dx = -27; dx <= 27; dx += 3) {
-      for (let dz = -27; dz <= 27; dz += 3) {
+    const reach = type === 'shipyard' ? 42 : 27;
+    for (let dx = -reach; dx <= reach; dx += 3) {
+      for (let dz = -reach; dz <= reach; dz += 3) {
         scoreSite({ x: colony.home.x + dx, z: colony.home.z + dz });
       }
     }
@@ -1840,6 +2574,12 @@ function bestConstructionSite(colony, type, rovers) {
 
 // Housing beyond this only feeds an idle population; surplus goes into development instead.
 const populationTarget = (colony) => 20 + (colony.buildings[0].tier ?? 1) * 10;
+
+const atWarWith = (colony) => colony.diplomacy.wars(colony.country)
+  .map((pair) => colony.factions.get(pair.factions.find((id) => id !== colony.country)));
+// Warlike colonies keep a fleet anyway; the others build one when an enemy lies across the water.
+const wantsFleet = (colony) => colony.personality.military > 0.7 || atWarWith(colony).some((rival) => outOfReach(colony, rival));
+const fleetCap = (colony) => 2 + Math.round(colony.personality.military * 4);
 
 // Spends surplus on progression: upgrades, advanced production, extractors and research.
 function planDevelopment(colony, rates, rovers) {
@@ -1870,8 +2610,13 @@ function planDevelopment(colony, rates, rovers) {
     if (!owns('crystalTap') && build('crystalTap')) return true;
     if (!owns('geoTap') && build('geoTap')) return true;
     if (!owns('hydro') && rates.food < 0.8 && build('hydro')) return true;
+    if ((owns('factory') || atWarWith(colony).length) && !owns('shipyard') && wantsFleet(colony) && !(colony.harborSearchAt > colony.time) && canAfford(colony, BUILDINGS.shipyard.cost)) {
+      if (build('shipyard')) return true;
+      colony.harborSearchAt = colony.time + 90;
+    }
     if (!colony.researchProject) {
-      const project = Object.entries(RESEARCH).find(([id, item]) => item.tier <= tier && !colony.research.has(id) && canAfford(colony, item.cost));
+      const project = Object.entries(RESEARCH).find(([id, item]) => item.tier <= tier && !colony.research.has(id)
+        && (!item.requires || colony.research.has(item.requires)) && canAfford(colony, item.cost));
       if (project && !orderResearch(colony, project[0])) { colony.lastAction = `Researching ${project[1].name}`; return true; }
     }
   }
@@ -1887,14 +2632,40 @@ function planDevelopment(colony, rates, rovers) {
   return false;
 }
 
+const OUT_OF_REACH_TIME = 120;
+const outOfReach = (colony, target) => (colony.outOfReach?.get(target) ?? 0) > colony.time;
+const markOutOfReach = (colony, target) => (colony.outOfReach ??= new Map()).set(target, colony.time + OUT_OF_REACH_TIME);
+
+// Drops orders whose way is blocked, and avoids the same goal for a while, so nobody stands at a shore or ridge forever.
+function abandonBlockedOrders(colony) {
+  for (const [target, until] of colony.outOfReach ?? []) if (until <= colony.time) colony.outOfReach.delete(target);
+  for (const unit of colony.units) {
+    const { order, route } = unit;
+    if (!order || !route || route.reaches || route.points.length) continue;
+    if (order.kind === 'move' && (order.patrol || order.muster || order.intentFaction)) {
+      if (order.intentFaction) markOutOfReach(colony, colony.factions.get(order.intentFaction));
+      finishUnitOrder(unit);
+    } else if (['harvest', 'attack', 'capture'].includes(order.kind) && route.failures >= 2) {
+      markOutOfReach(colony, order.kind === 'harvest' ? order.deposit : order.target);
+      // Ground troops that cannot get through to a rival's land leave that front to the fleet for a while.
+      const rival = colony.factions.get(order.target?.factionId);
+      if (rival && !UNITS[unit.type].naval && territoryOwner(colony.world, order.target) === rival.country) markOutOfReach(colony, rival);
+      finishUnitOrder(unit);
+    }
+  }
+}
+
 // Cancels blueprints no crew can reach (e.g. behind a ridge) and remembers the spot so it is not chosen again.
 function abandonUnreachableSites(colony) {
-  for (const building of colony.buildings.filter((item) => item.progress === 0 && !BUILDINGS[item.type].deposit)) {
+  const alternative = ({ type, deposit }) => colony.world.deposits.some((site) => site !== deposit && site.type === BUILDINGS[type].deposit
+    && territoryOwner(colony.world, site) === colony.country && !outOfReach(colony, site));
+  for (const building of colony.buildings.filter((item) => item.progress === 0 && (!BUILDINGS[item.type].deposit || alternative(item)))) {
     const crew = colony.units.filter((unit) => unit.order?.kind === 'build' && unit.order.building === building);
     if (!crew.length || !crew.every((unit) => unit.route && !unit.route.reaches)) { building.stuckSince = undefined; continue; }
     building.stuckSince ??= colony.time;
     if (colony.time - building.stuckSince < 12) continue;
-    (colony.blockedSites ??= []).push({ x: building.x, z: building.z });
+    if (building.deposit) markOutOfReach(colony, building.deposit);
+    else (colony.blockedSites ??= []).push({ x: building.x, z: building.z });
     removeBuilding(colony, building, 'cancel');
     colony.lastAction = `Abandoning an unreachable ${BUILDINGS[building.type].name} site`;
   }
@@ -1949,7 +2720,7 @@ function sendIdleRovers(colony) {
     let bestScore = 0;
     for (const site of colony.supplySites) {
       // A deposit under a blueprint or extractor cannot be hand-harvested; skip it instead of idling there.
-      if (colony.buildings.some((building) => building.deposit === site)) continue;
+      if (outOfReach(colony, site) || colony.buildings.some((building) => building.deposit === site)) continue;
       const target = stockTargets[site.type];
       const shortage = Math.max(0, target - colony.resources[site.type]) / target;
       const amount = Math.min(20, site.surface - (assigned.get(site) || 0));
@@ -1963,6 +2734,21 @@ function sendIdleRovers(colony) {
     setUnitOrder(rover, { kind: 'harvest', deposit: best, x: best.x, z: best.z, remaining: amount });
     colony.lastAction = `Gathering ${RESOURCES[best.type].name.toLowerCase()}`;
   }
+}
+
+// One rover at a time goes out for the nearest free relay that is not inside someone else's country.
+function claimRelays(colony, rovers) {
+  if (colony.time < 240 || rovers.length < 2 || colony.units.some((unit) => unit.order?.kind === 'capture')) return;
+  const free = colony.world.outposts.filter((relay) => {
+    if (!relay.relay || relay.owner || outOfReach(colony, relay) || distance(relay, colony.home) > 130) return false;
+    const country = territoryOwner(colony.world, relay);
+    return !country || country === colony.country || colony.diplomacy.canAttack(colony.country, country);
+  });
+  if (!free.length) return;
+  const relay = free.reduce((best, item) => distance(item, colony.home) < distance(best, colony.home) ? item : best);
+  const rover = rovers.reduce((best, item) => distance(item, relay) < distance(best, relay) ? item : best);
+  setUnitOrder(rover, { kind: 'capture', target: relay, remaining: 4 });
+  colony.lastAction = `Capturing a ${relay.name}`;
 }
 
 function clearGroves(colony, rovers) {
@@ -1997,9 +2783,19 @@ function planRecruits(colony, rates, underThreat) {
   const advancedSlots = (colony.buildings.some((building) => building.type === 'factory' && building.progress === 1) ? 3 : 0)
     + (colony.buildings.some((building) => building.type === 'foundry' && building.progress === 1) ? 3 : 0)
     + Math.round(colony.personality.military * 3);
-  const advancedCount = roster.filter((unit) => UNITS[unit.type].combat && !basic(unit)).length;
-  const army = roster.filter((unit) => UNITS[unit.type].combat).length - (advancedCount < advancedSlots ? advancedSlots : advancedCount);
+  const soldier = (unit) => UNITS[unit.type].combat && !UNITS[unit.type].naval;
+  const advancedCount = roster.filter((unit) => soldier(unit) && !basic(unit)).length;
+  const army = roster.filter(soldier).length - (advancedCount < advancedSlots ? advancedSlots : advancedCount);
   const rovers = count('rover') < Math.min(5, Math.ceil(colony.population / 4));
+  const harbor = colony.buildings.find((building) => building.type === 'shipyard' && building.progress === 1 && building.health > 0);
+  const fleet = roster.filter((unit) => UNITS[unit.type].naval).length;
+  if (harbor && fleet < (underThreat ? fleetCap(colony) : 2) && count('rover') >= 2) {
+    const ship = fleet % 2 && canAfford(colony, UNITS.frigate.cost) ? 'frigate' : 'gunboat';
+    if (canAfford(colony, UNITS[ship].cost) && !queueUnit(colony, ship, 1, harbor)) {
+      colony.lastAction = `Launching a ${UNITS[ship].name}`;
+      return;
+    }
+  }
   const type = (underThreat || (colony.personality.military > 0.75 && count('infantry') < 3)) && army < armyCap ? 'infantry'
     : rovers ? 'rover' : count('scout') < 2 ? 'scout' : army < armyCap ? 'infantry' : null;
   if (!type) return;
@@ -2027,53 +2823,115 @@ function musterArmy(colony, units) {
   const centre = { x: units.reduce((sum, unit) => sum + unit.x, 0) / units.length,
     z: units.reduce((sum, unit) => sum + unit.z, 0) / units.length };
   const stragglers = units.filter((unit) => distance(unit, centre) > MUSTER_RADIUS);
-  if (!stragglers.length || colony.world.navigation.intersects(centre, centre, 1)) return false;
+  if (!stragglers.length || stragglers.some((unit) => !canTravelAt(colony.world, unit.type, centre))
+    || colony.world.navigation.intersects(centre, centre, 1)) return false;
   for (const unit of stragglers) setUnitOrder(unit, { kind: 'move', ...centre, muster: colony.time + 20 });
   colony.lastAction = 'Regrouping the army before advancing';
   return true;
 }
 
+// Looks for a way to a front once for the whole army instead of letting every soldier find out alone.
+function frontOpen(colony, troops, front, targets = [front]) {
+  if (outOfReach(colony, front)) return false;
+  colony.fronts ??= new Map();
+  for (const [known, until] of colony.fronts) if (until <= colony.time) colony.fronts.delete(known);
+  if (colony.fronts.has(front)) return true;
+  const { world } = colony;
+  const [leader] = troops;
+  const target = targets.reduce((best, item) => distance(leader, item) < distance(leader, best) ? item : best);
+  const pass = borderPass(colony, { kind: 'attack' });
+  const allowed = (point) => canTravelAt(world, leader.type, point) && pass(point);
+  if (world.navigation.route(leader, target, unitClearance(leader.type), UNITS[leader.type].combat.range, allowed, null, null, false).reaches) {
+    colony.fronts.set(front, colony.time + 60);
+    return true;
+  }
+  markOutOfReach(colony, front);
+  return false;
+}
+
+function withinGunRangeOfWater(world, target, range) {
+  if (world.isWater(target.x, target.z)) return true;
+  if (!world.hasWater) return false;
+  for (let step = 0; step < 16; step++) {
+    const angle = step * Math.PI / 8;
+    if (world.isWater(target.x + Math.cos(angle) * range * 0.85, target.z + Math.sin(angle) * range * 0.85)) return true;
+  }
+  return false;
+}
+
 function planMilitary(colony) {
   const { diplomacy, country, world } = colony;
   const combat = colony.units.filter(isMilitary);
-  const available = combat.filter((unit) => !unit.order || unit.order.patrol);
-  if (!available.length) return;
+  // Colonies that can patch units in the field rotate the wounded out instead of losing them.
+  const wounded = (unit, share) => colony.research.has('fieldRepair') && unit.health < UNITS[unit.type].health * share;
+  const available = combat.filter((unit) => (!unit.order || unit.order.patrol) && !wounded(unit, 0.7));
   for (const pair of diplomacy.wars(country)) {
     const other = colony.factions.get(pair.factions.find((id) => id !== country));
     const intruders = intrudingUnits(other, country);
-    const targets = intruders.length ? intruders : [...other.units.filter(isMilitary), ...other.buildings]
-      .filter((target) => target.type !== 'wall' && target.health > 0);
+    const targets = (intruders.length ? intruders : [...other.units.filter(isMilitary), ...other.buildings])
+      .filter((target) => target.type !== 'wall' && target.health > 0 && !outOfReach(colony, target));
     // Only march out with a clear field advantage; otherwise hold near home where towers and Command help.
-    const outnumber = fieldStrength(colony) > fieldStrength(other) * (1.35 - colony.personality.aggression * 0.4);
-    const canAdvance = colony.conquestTarget === other.country
+    const ours = fieldStrength(colony);
+    const theirs = fieldStrength(other);
+    const outnumber = ours > theirs * (1.35 - colony.personality.aggression * 0.4);
+    // Even a cautious colony finishes a war it has clearly won.
+    const canAdvance = colony.conquestTarget === other.country || (combat.length >= 4 && ours > theirs * 2.2)
       || (outnumber && (colony.personality.aggression > 0.6 || combat.some((unit) => territoryOwner(world, unit) === other.country)));
+    // Offensives that have clearly failed pull back to the towers at home rather than feeding units in one by one.
+    const routed = !canAdvance && ours < theirs * 0.6;
+    for (const unit of combat) {
+      if (unit.order?.kind !== 'attack' || territoryOwner(world, unit) !== other.country || !(routed || wounded(unit, 0.35))) continue;
+      const angle = unit.id * 2.4;
+      const post = { x: colony.home.x + Math.cos(angle) * 9, z: colony.home.z + Math.sin(angle) * 9 };
+      setUnitOrder(unit, { kind: 'move', ...(canTravelAt(world, unit.type, post) ? post : colony.home) });
+      colony.lastAction = routed ? 'Falling back to defend home' : 'Pulling wounded units back for repairs';
+    }
+    const naval = (unit) => UNITS[unit.type].naval;
+    const nearest = (unit, options) => options.reduce((best, enemy) => !best || distance(unit, enemy) < distance(unit, best) ? enemy : best, null);
+    const troops = available.filter((unit) => !naval(unit));
+    // Routes already keep clear of countries at peace; a front with no way through is left alone until later.
+    const ashore = targets.filter((target) => canTravelAt(world, 'infantry', target));
+    const landTargets = intruders.length || (canAdvance && troops.length && ashore.length && frontOpen(colony, troops, other, ashore)) ? ashore
+      : canAdvance ? [] : ashore;
     // An advancing army regroups first so it arrives together instead of strung out and beaten piecemeal.
-    if (canAdvance && !intruders.length && available.length >= 3
-      && !combat.some((unit) => unit.order?.kind === 'attack') && musterArmy(colony, available)) return;
-    for (const unit of available) {
-      const target = targets.reduce((nearest, enemy) => !nearest || distance(unit, enemy) < distance(unit, nearest) ? enemy : nearest, null);
+    if (canAdvance && landTargets.length && !intruders.length && troops.length >= 3
+      && !combat.some((unit) => !naval(unit) && unit.order?.kind === 'attack') && musterArmy(colony, troops)) return;
+    for (const unit of troops) {
+      const target = nearest(unit, landTargets);
       if (!target || (!canAdvance && !intruders.length && distance(unit, target) > 22)
-        || crossesTerritory(world, unit, target, (id) => id && id !== country && !diplomacy.canAttack(country, id))) continue;
+        || (intruders.length && !frontOpen(colony, [unit], target))) continue;
       orderFactionAttack(colony, [unit], target);
+    }
+    // Ships sail as a squadron against other ships and whatever stands within gun range of the water.
+    const fleet = available.filter(naval);
+    if (fleet.length >= (intruders.length ? 1 : 3)) {
+      for (const unit of fleet) {
+        const target = nearest(unit, targets.filter((enemy) => withinGunRangeOfWater(world, enemy, UNITS[unit.type].combat.range)));
+        if (target) orderFactionAttack(colony, [unit], target);
+      }
     }
     if (available.some((unit) => unit.order?.kind === 'attack')) return;
   }
+  if (!available.length) return;
   // Clear wildlife that threatens the colony's workers and build sites.
-  const pest = colony.hostiles.filter((hostile) => hostile.health > 0 && distance(hostile, colony.home) < 45)
+  const pest = colony.hostiles.filter((hostile) => hostile.health > 0 && distance(hostile, colony.home) < 45 && !outOfReach(colony, hostile))
     .sort((a, b) => distance(a, colony.home) - distance(b, colony.home))[0];
   if (pest) {
-    const hunters = available.filter((unit) => !crossesTerritory(world, unit, pest,
+    const hunters = available.filter((unit) => !UNITS[unit.type].naval && !crossesTerritory(world, unit, pest,
       (id) => id && id !== country && !diplomacy.canAttack(country, id))).slice(0, 4);
-    for (const unit of hunters) setUnitOrder(unit, { kind: 'attack', target: pest });
-    if (hunters.length) { colony.lastAction = 'Clearing hostile wildlife'; return; }
+    if (hunters.length && frontOpen(colony, hunters, pest)) {
+      for (const unit of hunters) setUnitOrder(unit, { kind: 'attack', target: pest });
+      colony.lastAction = 'Clearing hostile wildlife';
+      return;
+    }
   }
-  if (combat.length < 3 || available.length < 2) return;
+  if (combat.length < 3 || available.filter((unit) => !UNITS[unit.type].naval).length < 2) return;
   const candidate = [...colony.knownFactions].map((id) => ({ id, score: intrusionScore(diplomacy, country, id) }))
-    .filter(({ score }) => score >= 37).sort((a, b) => b.score - a.score)[0];
+    .filter(({ id, score }) => score >= 37 && !outOfReach(colony, colony.factions.get(id))).sort((a, b) => b.score - a.score)[0];
   if (!candidate || combat.some((unit) => unit.order?.intentFaction === candidate.id)) return;
   const target = colony.factions.get(candidate.id);
   const canApproach = (unit, point) => !crossesTerritory(world, unit, point, (id) => id && id !== country && id !== candidate.id);
-  for (const unit of available.filter((unit) => canApproach(unit, target.home)).slice(0, 3)) {
+  for (const unit of available.filter((unit) => !UNITS[unit.type].naval && canApproach(unit, target.home)).slice(0, 3)) {
     const gap = distance(unit, target.home);
     if (!gap) continue;
     const steps = Math.ceil(gap);
@@ -2151,6 +3009,7 @@ function planColony(colony) {
     planMilitary(colony);
     return;
   }
+  abandonBlockedOrders(colony);
   const rates = production(colony);
   const builders = colony.units.filter((unit) => unit.type === 'rover' && !['build', 'repair'].includes(unit.order?.kind));
   const threatened = colony.diplomacy.incidentsFor(colony.country).some(({ incident }) => incident.defender === colony.country)
@@ -2158,6 +3017,7 @@ function planColony(colony) {
   planRepairs(colony);
   planDefenses(colony, builders, threatened);
   planIndustry(colony, rates, builders);
+  claimRelays(colony, builders.filter((unit) => unit.order?.kind !== 'build'));
   clearGroves(colony, builders);
   sendIdleRovers(colony);
   planRecruits(colony, rates, threatened);
@@ -2169,7 +3029,7 @@ function planColony(colony) {
     const angle = Math.floor(colony.time / (unit.type === 'scout' ? 9 : 2)) * (unit.type === 'scout' ? 0.9 : 1) + unit.id * 2.4;
     const point = { x: clamp(colony.home.x + Math.cos(angle) * radius, MAP_MIN_X, MAP_MAX_X),
       z: clamp(colony.home.z + Math.sin(angle) * radius, MAP_MIN_Z, MAP_MAX_Z) };
-    if (colony.world.navigation.intersects(point, point, unitClearance(unit.type))) continue;
+    if (!canTravelAt(colony.world, unit.type, point) || colony.world.navigation.intersects(point, point, unitClearance(unit.type))) continue;
     if (isMilitary(unit) && crossesTerritory(colony.world, unit, point,
       (id) => id && id !== colony.country && !colony.diplomacy.canAttack(colony.country, id))) continue;
     setUnitOrder(unit, { kind: 'move', ...point, patrol: true });
@@ -2191,6 +3051,7 @@ export function updateGame(state, dt, shots) {
   advanceDiplomaticAI(state.diplomacy);
   for (const colony of state.factions.values()) if (!colony.defeat) progressCombat(colony, dt, shots);
   progressWildlife(state, dt);
+  contestRelays(state, dt);
   for (const colony of state.factions.values()) {
     checkDefeat(colony);
     if (colony.defeat) continue;
@@ -2198,6 +3059,8 @@ export function updateGame(state, dt, shots) {
     if (colony.controller === 'ai') planColony(colony);
   }
   for (const colony of state.factions.values()) if (!colony.defeat) discoverContacts(colony);
+  recordHistory(state);
+  checkVictory(state);
   const shells = state.world.shells;
   if (shells.some((shell) => time - shell.fired >= shell.duration + 0.16)) {
     state.world.shells = shells.filter((shell) => time - shell.fired < shell.duration + 0.16);
@@ -2206,6 +3069,61 @@ export function updateGame(state, dt, shots) {
   let expired = 0;
   while (remains[expired]?.expiresAt <= time) expired++;
   if (expired) remains.splice(0, expired);
+}
+
+// Troops holding the ground around an enemy relay knock it out; a rover must then capture it afresh.
+function contestRelays(state, dt) {
+  for (const relay of state.world.outposts) {
+    const owner = relay.owner && state.factions.get(relay.owner);
+    if (!owner) continue;
+    const present = (colony) => colony.units.some((unit) => unit.health > 0 && isMilitary(unit) && distance(unit, relay) < RELAY_RAID.radius);
+    const raider = atWarWith(owner).find(present);
+    if (!raider || present(owner)) { relay.raid = Math.max(0, (relay.raid ?? 0) - dt); continue; }
+    if (!relay.raid) log(owner, `${relay.name} is under attack by ${raider.name}.`);
+    relay.raid = (relay.raid ?? 0) + dt;
+    if (relay.raid < RELAY_RAID.time) continue;
+    relay.raid = 0;
+    relay.owner = null;
+    log(owner, `${relay.name} lost to ${raider.name}.`);
+    log(raider, `${owner.name}'s ${relay.name} knocked out. Send a rover to capture it.`);
+  }
+}
+
+// Samples every colony so the end-of-game report can chart the whole match.
+function recordHistory(state) {
+  if (state.time < (state.nextSample ?? 0)) return;
+  state.nextSample = state.time + HISTORY_INTERVAL;
+  for (const colony of state.factions.values()) {
+    colony.history.push({ time: state.time, army: colony.defeat ? 0 : Math.round(fieldStrength(colony)),
+      economy: colony.defeat ? 0 : colony.buildings.filter((building) => building.progress === 1 && building.health > 0).length });
+  }
+}
+
+// Two ways to win: outlast every rival, or bring all surviving colonies into a lasting friendship.
+export function victoryProgress(state) {
+  const rivals = [...state.factions.values()].filter((faction) => faction !== state);
+  const surviving = rivals.filter((faction) => !faction.defeat);
+  const friends = surviving.filter((faction) => [STANCE.FRIENDLY, STANCE.ALLIED].includes(state.diplomacy.between(state.country, faction.country).state));
+  return { rivals: rivals.length, surviving: surviving.length, defeated: rivals.length - surviving.length, friends: friends.length,
+    accordHeld: state.accordSince === undefined ? 0 : state.time - state.accordSince };
+}
+
+function checkVictory(state) {
+  if (state.victory || state.defeat || state.factions.size < 2) return;
+  const { surviving, friends } = victoryProgress(state);
+  if (!surviving) {
+    state.victory = { kind: 'conquest', time: state.time };
+    log(state, 'Every rival colony has fallen. The planet is yours.');
+    return;
+  }
+  if (friends < surviving) { state.accordSince = undefined; return; }
+  if (state.accordSince === undefined) {
+    state.accordSince = state.time;
+    log(state, `Every surviving colony is friendly. Keep the peace for ${ACCORD_HOLD_TIME / 60} minutes to sign the Planetary Accord.`);
+  } else if (state.time - state.accordSince >= ACCORD_HOLD_TIME) {
+    state.victory = { kind: 'accord', time: state.time };
+    log(state, 'The Planetary Accord has been signed. The colonies will share this world.');
+  }
 }
 
 function discoverContacts(state) {

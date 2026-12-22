@@ -140,7 +140,10 @@ class GameAudio {
       const contact = start + Math.min(0.22, 0.043 + distance(shot.source, shot.impact) * 0.012);
       const impactLevel = Math.max(0.17, 1 - distance(shot.impact, listener) / 45);
       this.noise(shot.impact.destroyed ? 520 : 900, contact, shot.impact.destroyed ? 0.20 : 0.095, 0.15 * impactLevel);
-      if (shot.impact.destroyed) this.tone(this.effectsBus, 89, 42, contact, 0.22, 0.10 * impactLevel, 0.013);
+      if (!shot.impact.destroyed) continue;
+      // A deep two-part boom so a kill is audible over ordinary fire.
+      this.tone(this.effectsBus, 96, 31, contact, 0.55, 0.19 * impactLevel, 0.01);
+      this.noise(230, contact + 0.02, 0.28, 0.30 * impactLevel);
     }
   }
 

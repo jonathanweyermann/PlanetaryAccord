@@ -1,5 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { UNITS, WALL_LENGTH } from './world.mjs';
+import { CITADEL_FLOOR, CITADEL_PARAPET, CITADEL_RAMP_END, CITADEL_WALK,
+  citadelEdges, citadelLayout, citadelOutline, citadelWalkOutline } from './citadel.mjs';
 
 const palette = {
   steel: '#70818a', dark: '#263942', shell: '#c2cccf',
@@ -12,13 +14,14 @@ const units = new Map();
 const fallenUnits = new Map();
 const unitAssets = new Map();
 const UNIT_MODELS_URL = new URL('./assets/models/units.json', import.meta.url).href;
+const SHIP_MODELS_URL = new URL('./assets/models/ships.json', import.meta.url).href;
 const unitBody = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.76, flatShading: true });
 const unitLights = new THREE.MeshBasicMaterial({ vertexColors: true });
 const wreckBody = new THREE.MeshStandardMaterial({ color: '#97827a', vertexColors: true, roughness: 0.97, flatShading: true });
 
 export async function loadUnitModels() {
-  try {
-    const response = await fetch(UNIT_MODELS_URL);
+  async function load(url) {
+    const response = await fetch(url);
     if (!response.ok) throw new Error(`Unit model request returned ${response.status}`);
     const loader = new THREE.BufferGeometryLoader();
     const assets = Object.entries(await response.json()).map(([type, meshes]) => [type, meshes.map((part) => {
@@ -27,8 +30,10 @@ export async function loadUnitModels() {
       return { name: part.name, origin: part.origin, geometry };
     })]);
     for (const [type, meshes] of assets) unitAssets.set(type, meshes);
-  } catch (error) {
-    console.warn('The Blender units could not load. Using the original models.', error);
+  }
+  const results = await Promise.allSettled([load(UNIT_MODELS_URL), load(SHIP_MODELS_URL)]);
+  for (const result of results) {
+    if (result.status === 'rejected') console.warn('A unit model pack could not load. Using fallback models.', result.reason);
   }
 }
 
@@ -162,6 +167,49 @@ export function unitModel(type) {
   return model;
 }
 
+// Repaints an instance in faction livery: hull colours are tinted, while glass, tracks and lights keep theirs.
+const LIVERY_PAINT = new Set(['#c2cccf', '#c19457', '#776986', '#708691', '#527f7e', '#abd1ca', '#649bb9', '#e7ad63', '#70818a']);
+const liveries = new Map();
+export function applyLivery(model, livery) {
+  if (!livery) return model;
+  const key = livery.join();
+  if (!liveries.has(key)) liveries.set(key, { color: new THREE.Color().setRGB(...livery.map((channel) => channel / 255), THREE.SRGBColorSpace), materials: new Map() });
+  const { color, materials: painted } = liveries.get(key);
+  model.traverse((part) => {
+    if (!part.isMesh || part.material.isMeshBasicMaterial) return;
+    const source = part.material;
+    if (!painted.has(source)) {
+      const hull = source === unitBody;
+      const paint = hull || LIVERY_PAINT.has(`#${source.color.getHexString()}`);
+      const copy = paint ? source.clone() : source;
+      if (hull) {
+        // Baked hulls carry their paint in vertex colours, so recolour by brightness and leave dark tracks alone.
+        copy.onBeforeCompile = (shader) => {
+          shader.uniforms.livery = { value: color };
+          shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 livery;')
+            .replace('#include <color_fragment>', `#include <color_fragment>
+              float paint = dot(diffuseColor.rgb, vec3(0.30, 0.59, 0.11));
+              diffuseColor.rgb = mix(diffuseColor.rgb, livery * (paint * 1.9 + 0.05), 0.82 * smoothstep(0.035, 0.16, paint));`);
+        };
+        copy.customProgramCacheKey = () => 'faction-livery';
+      }
+      else if (paint) copy.color.lerp(color, 0.55);
+      painted.set(source, copy);
+    }
+    part.material = painted.get(source);
+  });
+  return model;
+}
+
+export function castShadows(model) {
+  model.traverse((part) => {
+    if (!part.isMesh || part.material.transparent) return;
+    part.castShadow = !part.material.isMeshBasicMaterial;
+    part.receiveShadow = part.castShadow;
+  });
+  return model;
+}
+
 export function fallenUnitModel(type) {
   if (!fallenUnits.has(type)) {
     const group = new THREE.Group();
@@ -289,13 +337,163 @@ function foundryModel(group) {
   }
 }
 
+function citadelModel(group) {
+  const outline = citadelOutline(28, 24, 5.4);
+  const layout = citadelLayout({ x: 0, z: 0 });
+  const { gate } = layout;
+  const foundation = '#34434b', armor = '#526a76', trim = '#81959c';
+  const walkway = '#344e57', cortex = '#5f6c6a', paving = '#4d5c62';
+  const marker = '#83dfc8', caution = '#efb05a';
+  const box = (color, x, y, z, sx, sy, sz, glow = false) => primitive(group, 'box', color, x, y, z, sx, sy, sz, glow);
+  const section = (a, b, y, width, height, color, outer = 0, glow = false) => {
+    const dx = b.x - a.x, dz = b.z - a.z, span = Math.hypot(dx, dz);
+    const mesh = box(color, (a.x + b.x) / 2 - dz * outer / span, y, (a.z + b.z) / 2 + dx * outer / span,
+      span, height, width, glow);
+    mesh.rotation.y = -Math.atan2(dz, dx);
+  };
+  const solid = (parent, color, vertices, faces, glow = false) => {
+    const geometry = indexedGeometry(vertices, faces.flatMap((face) =>
+      face.slice(1, -1).flatMap((index, offset) => [face[0], index, face[offset + 2]])));
+    parent.add(new THREE.Mesh(geometry, material(color, glow)));
+  };
+  const slab = (color, perimeter, bottom, top) => {
+    const n = perimeter.length;
+    solid(group, color, [bottom, top].flatMap((y) => perimeter.map(({ x, z }) => [x, y, z])), [
+      [...perimeter.keys()].map((index) => index + n),
+      ...perimeter.map((_, i) => { const j = (i + 1) % n; return [i, j, j + n, i + n]; }),
+    ]);
+  };
+  const ring = (color, y, depth, outside, inside, glow = false) => {
+    const outer = citadelWalkOutline(outside), inner = citadelWalkOutline(inside);
+    const n = outer.length;
+    const vertices = [y - depth, y].flatMap((height) => [...outer, ...inner].map(({ x, z }) => [x, height, z]));
+    const faces = outer.flatMap((_, i) => {
+      const j = (i + 1) % n;
+      return [[2*n+i, 2*n+j, 3*n+j, 3*n+i], [i,j,2*n+j,2*n+i], [n+j,n+i,3*n+i,3*n+j]];
+    });
+    solid(group, color, vertices, faces, glow);
+  };
+
+  // The outer retaining skirt sits below the terrain. Leave a notch for the vehicle ramp.
+  const [frontLeft, frontRight, ...rest] = outline;
+  const notch = [{ x: -2.55, z: frontLeft.z }, { x: -2.55, z: gate.a.z },
+    { x: 2.55, z: gate.a.z }, { x: 2.55, z: frontRight.z }];
+  const skirt = [frontLeft, ...notch, frontRight, ...rest];
+  // A convex interior tile avoids overlapping faces at the notch.
+  slab(cortex, citadelOutline(27.45, gate.a.z, 4.7), -4, CITADEL_FLOOR);
+  for (const { a, b } of citadelEdges(skirt)) {
+    section(a, b, -0.95, 0.42, 4.62, foundation);
+    section(a, b, 0.83, 0.46, 0.14, trim);
+  }
+
+  for (const { a, b } of layout.walls) {
+    section(a, b, 2.5, 1.8, 2.22, armor);
+    const length = Math.hypot(b.x-a.x, b.z-a.z);
+    const count = Math.max(1, Math.floor(length / 2.4));
+    for (let i = 0; i < count; i++) {
+      const at = (t) => ({ x: a.x + (b.x-a.x) * t, z: a.z + (b.z-a.z) * t });
+      const t = (i + 0.5) / count;
+      section(at(t - 0.15 / length), at(t + 0.15 / length), 2.48, 0.37, 1.8, foundation, 0.88);
+      if (i % 2 === 0) section(at(t + 0.28 / length), at(t + 0.66 / length), 2.97, 0.034, 0.055, marker, 0.916, true);
+    }
+  }
+  ring(walkway, CITADEL_WALK, 0.28, 0.98, -0.98);
+  ring(foundation, CITADEL_PARAPET - 0.11, 0.59, 1.15, 0.83);
+  ring(trim, CITADEL_PARAPET, 0.11, 1.18, 0.81);
+  ring(marker, CITADEL_WALK + 0.009, 0.01, 0.7, 0.65, true);
+  for (const { a, b, index } of citadelEdges(citadelWalkOutline(-0.94))) {
+    const stairs = layout.stairs.find(({ edge }) => edge === index);
+    const sign = Math.sign(b.z - a.z);
+    const rail = stairs ? [[a, { x: a.x, z: stairs.top.z - sign * 0.73 }],
+      [{ x: a.x, z: stairs.top.z + sign * 0.73 }, b]] : [[a, b]];
+    for (const [start, end] of rail) {
+      section(start, end, 4.22, 0.075, 0.076, trim);
+      const steps = Math.ceil(Math.hypot(end.x-start.x, end.z-start.z) / 2.45);
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        box(armor, start.x + (end.x-start.x) * t, 4.01, start.z + (end.z-start.z) * t, 0.081, 0.37, 0.081);
+      }
+    }
+  }
+  section(gate.a, gate.b, 3.55, 0.32, 0.23, trim, 0.95);
+  for (const side of [-1, 1]) {
+    box(foundation, side * 2.78, 2.46, gate.a.z, 0.44, 2.18, 1.96);
+    box(caution, side * 2.78, 2.43, gate.a.z + 1, 0.23, 1.12, 0.04, true);
+  }
+
+  for (const stair of layout.stairs) {
+    const span = stair.top.x - stair.foot.x;
+    for (let i = 0; i < 13; i++) {
+      const x = stair.foot.x + span * (i + 0.5) / 13;
+      const rise = (CITADEL_WALK - CITADEL_FLOOR) * (i + 1) / 13;
+      box(walkway, x, CITADEL_FLOOR + rise / 2, stair.foot.z, Math.abs(span) / 13, rise, 1.30);
+      box(marker, x - Math.sign(span) * 0.14, CITADEL_FLOOR + rise + 0.006, stair.foot.z, 0.045, 0.014, 1.24, true);
+    }
+  }
+
+  const ramp = new THREE.Group();
+  ramp.name = 'citadelRamp';
+  group.add(ramp);
+  const edge = gate.a.z;
+  const front = CITADEL_RAMP_END;
+  const rampVertices = [[-2.55,CITADEL_FLOOR,edge],[2.55,CITADEL_FLOOR,edge],
+    [2.55,0,front],[-2.55,0,front],[-2.55,-3,edge],[2.55,-3,edge],[2.55,-3,front],[-2.55,-3,front]];
+  solid(ramp, paving, rampVertices, [[3,2,1,0],[4,7,3,0],[6,5,1,2],[7,6,2,3]]);
+  for (let i = 1; i < 7; i++) {
+    const z = edge + (front - edge) * i / 7;
+    const y = CITADEL_FLOOR * (1 - i / 7) + 0.036;
+    for (const x of [-2.20, 0, 2.20]) primitive(ramp, 'box', x ? caution : marker, x, y, z, x ? 0.30 : 0.090, 0.023, 0.27, true);
+  }
+
+  // Flush paving and inset markers leave the whole courtyard open for free placement.
+  box(paving, 0, CITADEL_FLOOR + 0.011, 3.1, 5.3, 0.025, 38.2);
+  box(paving, 0, CITADEL_FLOOR + 0.016, -1, 43, 0.027, 3.7);
+  for (let z = -15; z < 22; z += 1.85) if (Math.abs(z + 1) > 2) box(marker, 0, CITADEL_FLOOR + 0.033, z, 0.10, 0.012, 0.67, true);
+  for (let x = -20; x <= 20; x += 2.15) if (Math.abs(x) > 3) box(marker, x, CITADEL_FLOOR + 0.036, -1, 0.67, 0.012, 0.10, true);
+  for (const [x, z] of [[-16,-14],[-8,-14],[8,-14],[16,-14],[-16,10],[-8,10],[8,10],[16,10]]) {
+    box('#566662', x, CITADEL_FLOOR + 0.010, z, 6.4, 0.023, 6.2);
+    for (const a of [-1, 1]) for (const b of [-1, 1]) {
+      box(marker, x+a*2.60, CITADEL_FLOOR+0.032, z+b*2.98, 0.91, 0.021, 0.10, true);
+      box(marker, x+a*3.05, CITADEL_FLOOR+0.032, z+b*2.55, 0.10, 0.021, 0.85, true);
+    }
+  }
+  return group;
+}
+
 function makeBuildingModel(type) {
   const group = new THREE.Group();
   const { steel, dark, shell, cyan, amber, panel } = palette;
   const box = (...args) => primitive(group, 'box', ...args);
   const drum = (...args) => primitive(group, 'drum', ...args);
   const casing = (...args) => primitive(group, 'casing', ...args);
+  if (type === 'citadel') return citadelModel(group);
   if (type === 'farm') return farmModel(group);
+  if (type === 'shipyard') {
+    for (const side of [-1, 1]) {
+      const x = side * 1.55;
+      casing(dark, x, 0.06, 0.12, 1.04, 0.56, 4.95);
+      box(steel, x, 0.36, 0.12, 0.93, 0.14, 4.70);
+      box(amber, x - side * 0.40, 0.44, 0.18, 0.10, 0.026, 4.1);
+      for (const z of [-1.6, -0.45, 0.75, 1.87]) {
+        box(dark, x + side * 0.46, 0.13, z, 0.22, 0.35, 0.34);
+        box(cyan, x, 0.47, z, 0.18, 0.055, 0.12, true);
+      }
+    }
+    casing(dark, 0, 0.20, -1.74, 2.15, 0.50, 1.42);
+    box(steel, 0, 0.49, -1.74, 2.1, 0.12, 1.37);
+    casing(shell, -0.53, 0.86, -1.83, 0.91, 0.67, 0.92);
+    box(panel, -0.53, 0.99, -1.36, 0.74, 0.22, 0.045);
+    box(cyan, -0.53, 0.99, -1.33, 0.57, 0.055, 0.025, true);
+    for (const x of [-1.55, 1.55]) {
+      casing(steel, x, 1.23, -0.42, 0.43, 1.71, 0.46);
+      box(amber, x, 1.82, -0.16, 0.29, 0.16, 0.09);
+    }
+    box(dark, 0, 2.10, -0.42, 3.55, 0.27, 0.43);
+    box(amber, 0, 2.25, -0.42, 3.43, 0.10, 0.32);
+    box(steel, 0.43, 1.78, -0.42, 0.28, 0.47, 0.22);
+    box(cyan, 0.43, 1.53, -0.29, 0.22, 0.12, 0.09, true);
+    return group;
+  }
   if (type === 'wall') {
     casing('#293740', 0, 0.13, 0, 0.91, 0.27, WALL_LENGTH);
     casing('#526571', 0, 0.78, 0, 0.72, 1.21, WALL_LENGTH);
@@ -681,6 +879,14 @@ function makeUnitModel(type) {
   const box = (...args) => primitive(group, 'box', ...args);
   const casing = (...args) => primitive(group, 'casing', ...args);
   const definition = UNITS[type];
+  if (definition?.naval) {
+    const size = definition.radius;
+    casing(dark, 0, 0.09, 0, size * 1.4, 0.38, size * 2.9);
+    casing(steel, 0, 0.33, -0.12, size * 1.27, 0.16, size * 2.7);
+    casing(shell, 0, 0.52, -size * 0.31, size * 0.83, 0.40, size * 1.04);
+    box(cyan, 0, 0.53, size * 0.22, size * 0.54, 0.12, 0.035, true);
+    return group;
+  }
   const chassis = definition?.model ?? type;
   if (chassis === 'rover') {
     const armored = definition.combat;

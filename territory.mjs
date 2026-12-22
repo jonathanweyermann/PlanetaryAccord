@@ -51,16 +51,21 @@ export function attackBorderWeight(cell, center) {
   return 1 - t * t * (3 - 2 * t);
 }
 
+const rivalColor = (index, level, contrast) => [0, 2 * Math.PI / 3, 4 * Math.PI / 3]
+  .map((offset) => Math.round(level + contrast * Math.cos(0.4 + index * 2.39996 + offset)));
+
+// Livery colours share each faction's border hue but are saturated enough to read on a moving unit.
+export function factionLiveries(world) {
+  let index = 0;
+  return new Map(world.startingFactions.map(({ id }) => [id, id === world.localFaction ? null : rivalColor(index++, 148, 107)]));
+}
+
 export function createTerritoryMap(world) {
   const colors = new Map();
   let index = 0;
   for (const { id } of world.startingFactions) {
     if (id === world.localFaction) colors.set(id, [139, 245, 203, 255]);
-    else {
-      const angle = 0.4 + index++ * 2.39996;
-      const rgb = [0, 2 * Math.PI / 3, 4 * Math.PI / 3].map((offset) => Math.round(191 + 58 * Math.cos(angle + offset)));
-      colors.set(id, [...rgb, 128]);
-    }
+    else colors.set(id, [...rivalColor(index++, 191, 58), 128]);
   }
 
   const pixels = new Uint8Array(MAP_SIZE * MAP_SIZE * 4);

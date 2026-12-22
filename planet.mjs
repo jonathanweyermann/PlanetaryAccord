@@ -1,10 +1,11 @@
 import { pointSegmentDistance, segmentGap } from './navigation.mjs';
 
-export const SECTOR_SIZE = 120;
+export const SECTOR_SIZE = 160;
 export const MAP_SIZE = SECTOR_SIZE * 3;
 export const MAP_MIN = -MAP_SIZE / 2;
 export const MAP_MAX = MAP_SIZE / 2;
 export const LANDING_CLEARANCE = 25;
+export const WATER_LEVEL = 0;
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -75,6 +76,49 @@ function randomMapPoint(random) {
   return { x: MAP_MIN + random() * MAP_SIZE, z: MAP_MIN + random() * MAP_SIZE };
 }
 
+function makeCoastline(seed, landingSites) {
+  const random = randomFrom(seed + 1759);
+  const channels = Array.from({ length: 3 }, (_, column) => ({
+    x: (column - 1) * SECTOR_SIZE + 43,
+    gap: (column === 1 ? 1 : -1) * (66 + random() * 29),
+    phase: random() * Math.PI * 2,
+    width: 14 + random() * 4,
+  }));
+  return (x, z, limit = Infinity) => {
+    const coast = 18 + 4 * Math.sin(x * 0.037 + channels[0].phase) + 3 * Math.sin(z * 0.044 + channels[1].phase);
+    let shore = Math.min(limit + 1, MAP_MAX - Math.max(Math.abs(x), Math.abs(z)) - coast);
+    for (const channel of channels) {
+      if (Math.abs(x - channel.x) - 10.7 - channel.width >= shore) continue;
+      const bend = Math.sin(z * 0.022 + channel.phase) * 8 + Math.sin(z * 0.061 + channel.phase) * 2.7;
+      const tip = Math.max(0, 44 - Math.abs(z - channel.gap));
+      shore = Math.min(shore, Math.hypot(x - channel.x - bend, tip) - channel.width);
+    }
+    if (shore < Math.min(5, limit)) {
+      // Leave room for each Command Center, its starter resources, and their access paths.
+      for (const site of landingSites) shore = Math.max(shore, 24 - Math.hypot(x - site.x, z - site.z));
+    }
+    return shore;
+  };
+}
+
+// Shore distance changes by less than 1.4 per unit, so one sample settles any cell that is not on the coast itself.
+const SHORE_MARGIN = 1.2;
+const LAND = 1, WATER = 2, COAST = 3;
+function shoreLookup(shoreDistance) {
+  const cells = new Uint8Array(MAP_SIZE * MAP_SIZE);
+  return (x, z) => {
+    const column = Math.floor(x - MAP_MIN);
+    const row = Math.floor(z - MAP_MIN);
+    if (!(column >= 0 && column < MAP_SIZE && row >= 0 && row < MAP_SIZE)) return shoreDistance(x, z, 0) < 0;
+    const index = row * MAP_SIZE + column;
+    if (!cells[index]) {
+      const shore = shoreDistance(MAP_MIN + column + 0.5, MAP_MIN + row + 0.5);
+      cells[index] = shore > SHORE_MARGIN ? LAND : shore < -SHORE_MARGIN ? WATER : COAST;
+    }
+    return cells[index] === COAST ? shoreDistance(x, z, 0) < 0 : cells[index] === WATER;
+  };
+}
+
 function generateRegions(sectors, biomeTypes, random) {
   const landingBiomes = ['plains', 'plains', 'forest', 'desert'];
   const regions = sectors.map(({ home }) => ({ ...home, type: pick(landingBiomes, random), spread: 1.10 + random() * 0.18 }));
@@ -98,14 +142,14 @@ function generateRegions(sectors, biomeTypes, random) {
   return regions;
 }
 
-function generateDeposits(sectors, landingSites, localSector, sample, random) {
+function generateDeposits(sectors, landingSites, localSector, sample, shoreDistance, random) {
   const deposits = [];
   function add(id, type, point, amount, surface) {
     const { label, multiplier } = depositTypes[type];
     deposits.push({ id, type, label, ...point, amount: amount * multiplier, ...(surface == null ? {} : { surface }) });
   }
   function clear(point, spacing) {
-    return !deposits.some((site) => distance(site, point) < spacing);
+    return shoreDistance(point.x, point.z) >= 3 && !deposits.some((site) => distance(site, point) < spacing);
   }
   for (const sector of sectors) {
     const { home, minX, maxX, minZ, maxZ } = sector;
@@ -159,7 +203,7 @@ function makeSectors(random) {
     for (let column = 0; column < 3; column++) {
       const minX = MAP_MIN + column * SECTOR_SIZE;
       const minZ = MAP_MIN + row * SECTOR_SIZE;
-      const home = { x: minX + 50 + random() * 20, z: minZ + 50 + random() * 20 };
+      const home = { x: minX + SECTOR_SIZE / 2 - 10 + random() * 20, z: minZ + SECTOR_SIZE / 2 - 10 + random() * 20 };
       sectors.push({ id: row * 3 + column, minX, maxX: minX + SECTOR_SIZE, minZ, maxZ: minZ + SECTOR_SIZE, home });
     }
   }
@@ -181,7 +225,7 @@ function defaultFactions(sectors, random, seed) {
   }));
 }
 
-function generateRidges(sectors, safeSites, random) {
+function generateRidges(sectors, safeSites, shoreDistance, random) {
   const ridges = [];
   for (const sector of sectors) {
     let made = 0;
@@ -195,6 +239,8 @@ function generateRidges(sectors, safeSites, random) {
       const b = { x: center.x + Math.cos(tangent) * halfLength, z: center.z + Math.sin(tangent) * halfLength };
       const radius = 2.7 + random() * 1.1;
       if ([a, b].some(({ x, z }) => Math.max(Math.abs(x), Math.abs(z)) > MAP_MAX - radius - 7)
+        || [a, { x: (a.x + center.x) / 2, z: (a.z + center.z) / 2 }, center,
+          { x: (b.x + center.x) / 2, z: (b.z + center.z) / 2 }, b].some(({ x, z }) => shoreDistance(x, z) < radius + 3)
         || safeSites.some(({ point, padding }) => pointSegmentDistance(point, a, b) < radius + padding)
         || ridges.some((ridge) => segmentGap(a, b, ridge.a, ridge.b) < radius + ridge.radius + 9)) continue;
       ridges.push({ kind: 'ridge', a, b, radius, height: 6.8 + random() * 4 });
@@ -204,7 +250,7 @@ function generateRidges(sectors, safeSites, random) {
   return ridges;
 }
 
-function generateWildlife(sectors, settlementHomes, ridges, random) {
+function generateWildlife(sectors, settlementHomes, ridges, shoreDistance, random) {
   const creatures = [];
   for (const { home } of sectors) {
     let made = 0;
@@ -213,6 +259,7 @@ function generateWildlife(sectors, settlementHomes, ridges, random) {
       const radius = 43 + random() * 17;
       const den = { x: home.x + Math.cos(angle) * radius, z: home.z + Math.sin(angle) * radius };
       if (Math.max(Math.abs(den.x), Math.abs(den.z)) > MAP_MAX - 18
+        || shoreDistance(den.x, den.z) < 3
         || settlementHomes.some((site) => distance(site, den) < LANDING_CLEARANCE + 19)
         || ridges.some((ridge) => pointSegmentDistance(den, ridge.a, ridge.b) < ridge.radius + 2)
         || creatures.some(({ den: other }) => distance(den, other) < 24)) continue;
@@ -292,33 +339,41 @@ function spineRelief(spine, x, z, roughness) {
   return spine.height * taper ** 0.72 * (1 - flank) ** 1.30 * summits * erosion;
 }
 
-export function createPlanet(seed, biomeTypes, customFactions) {
+export function createPlanet(seed, biomeTypes, customFactions, water = !customFactions) {
   const random = randomFrom(seed);
   const sectors = makeSectors(random);
   const startingFactions = customFactions ?? defaultFactions(sectors, random, seed);
   const settlementHomes = startingFactions.map(({ home }) => home);
   const landingSites = customFactions ? [...sectors.map((sector) => sector.home), ...settlementHomes] : sectors.map((sector) => sector.home);
+  const shoreDistance = water ? makeCoastline(seed, landingSites) : () => Infinity;
+  const isWater = water ? shoreLookup(shoreDistance) : () => false;
   const localSector = startingFactions.find(({ controller }) => controller === 'human')?.sector;
   const home = startingFactions[0].home;
   const regions = generateRegions(sectors, biomeTypes, randomFrom(seed + 411));
-  const outposts = sectors.map(({ id, home }) => ({
-    id: `frontier-${id}`, name: 'Frontier Relay', ...polarPoint(home, 27 + random() * 14, random() * Math.PI * 2),
-    discovered: false, relay: true, owner: null, vision: 24,
-  }));
+  const outposts = sectors.map(({ id, home }) => {
+    const reach = 27 + random() * 14;
+    const heading = random() * Math.PI * 2;
+    let point;
+    for (let index = 0; index < 16; index++) {
+      point = polarPoint(home, reach, heading + index * Math.PI / 8);
+      if (shoreDistance(point.x, point.z) >= 4) break;
+    }
+    return { id: `frontier-${id}`, name: 'Frontier Relay', ...point, discovered: false, relay: true, owner: null, vision: 24 };
+  });
   const mountainRandom = randomFrom(seed + 7201);
   const ranges = regions.filter(({ type }) => type === 'mountain').map((region) => mountainRange(region, mountainRandom));
   const volcanoes = regions.filter(({ type }) => type === 'volcanic');
   const centers = regions.map((region) => ({
     x: region.x, z: region.z, spreadSquared: region.spread * region.spread, biome: biomeTypes.indexOf(region.type),
   }));
-  const deposits = generateDeposits(sectors, landingSites, localSector, sample, randomFrom(seed + 7633));
+  const deposits = generateDeposits(sectors, landingSites, localSector, sample, shoreDistance, randomFrom(seed + 7633));
   const safeSites = [
     ...landingSites.map((point) => ({ point, padding: 28 })),
     ...deposits.map((point) => ({ point, padding: 3.5 })),
     ...outposts.map((point) => ({ point, padding: 4 })),
   ];
-  const ridges = generateRidges(sectors, safeSites, randomFrom(seed + 2399));
-  const wildlife = generateWildlife(sectors, landingSites, ridges, randomFrom(seed + 632));
+  const ridges = generateRidges(sectors, safeSites, shoreDistance, randomFrom(seed + 2399));
+  const wildlife = generateWildlife(sectors, landingSites, ridges, shoreDistance, randomFrom(seed + 632));
   if (!customFactions) wildlife.push(...generateHives(sectors, startingFactions, ridges, randomFrom(seed + 911)));
   const ridgeBands = ridges.map((ridge) => {
     const margin = ridge.radius + 3.5;
@@ -376,6 +431,8 @@ export function createPlanet(seed, biomeTypes, customFactions) {
   }
 
   function elevation(x, z) {
+    const shore = shoreDistance(x, z);
+    if (shore <= 0) return WATER_LEVEL - 5 * (1 - Math.exp(shore / 8));
     const rolling = noise(x * 0.105, z * 0.105, seed + 13) * 1.9;
     const jagged = noise(x * 0.42, z * 0.42, seed + 333);
     let relief = 0;
@@ -410,11 +467,12 @@ export function createPlanet(seed, biomeTypes, customFactions) {
     }
     let landingSlope = Infinity;
     for (const site of landingSites) landingSlope = Math.min(landingSlope, Math.max(Math.abs(x - site.x), Math.abs(z - site.z)));
-    return (rolling + relief) * (0.27 + clamp((landingSlope - 3) / 9, 0, 1) * 0.73);
+    return (rolling + relief) * (0.27 + clamp((landingSlope - 3) / 9, 0, 1) * 0.73)
+      * smoothstep(clamp(shore / 5, 0, 1));
   }
 
   return {
     seed, home, sectors, startingFactions, settlementHomes, landingSites, regions, deposits, outposts, ridges, wildlife,
-    sample, biomeWeights, ridgeWeight, elevation,
+    sample, biomeWeights, ridgeWeight, elevation, shoreDistance, isWater, hasWater: water,
   };
 }
