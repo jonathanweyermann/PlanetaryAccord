@@ -221,3 +221,29 @@ The gaps compared with other RTS games were: no attack-move or stances, no veter
 ### Known limits
 - Command usually stands too far inland for ship guns, so an island rival's fleet can only hit coastal structures. There are no transports.
 - Not checked in play: turret recoil, walking motion and smoothed turning (the pane was hidden and drew about one frame a second), sounds, the J key, an AI fleet in a full match, and frame rate on a visible screen.
+
+## 2026-12-22 — Bigger, varied maps, orchestral music, and Shipyard selection
+
+### Maps (`coast.mjs`)
+- The map is 672 units a side, up from 480 (about twice the area). Sectors are 224 units.
+- The three vertical channels are gone. Each seed picks one of seven coast styles (continents, archipelago, lakes, inland sea, great island, gulf, fjords) and a target of 25-75% water. Sea level is then set so the map hits that target. `world.coastStyle` and `world.waterShare` record the result.
+- Land bridges join all colonies and the brood hive, because ships cannot carry troops. They follow the driest route, and ridges are kept off them. Passive nests may sit on islands of their own.
+- Shore distance is now a stored grid with smooth interpolation instead of a sum of sine waves.
+- `SAVE_VERSION` is 2. Older saves are refused with a message.
+
+### Pathfinding
+- The coast guide counted diagonal steps as straight ones, so long winding routes ran into the search limit: 21 of 600 colony pairs failed, now 1 of 900. The limit is 48,000 to match the larger map.
+- A long search checks whether its goal is sealed inside a small clearing, and stops if so. Idle troops picking such spots caused half the pathfinding time on seed 2220413130.
+- Routes keep 0.32 units clear of the waterline. A scout had been replanning forever because its route clipped a sliver of water.
+- Five minutes of play costs about the same CPU time as on the old map.
+
+### Selection
+- Clicking any part of a Shipyard selects it. Clicks only counted within 17 pixels of the centre, which is the open water between its hulls. Other buildings can now be clicked anywhere on their model too.
+- A drag box with no units in it selects the finished factories, foundries and Shipyards inside. A mixed selection shows every unit they can train. Right-clicking water rallies the Shipyards and right-clicking land rallies the rest.
+
+### Music (`music.mjs`)
+- A 32-bar theme in D major for strings, horn, brass, choir, flute, harp and timpani, synthesised live. It takes 9-15% of one core on the audio thread, never clips, and builds to a climax in bars 17-24.
+
+### Known limits
+- About 1 colony pair in 900 has a land route the pathfinder does not find in one search.
+- The music was measured, not heard. Frame rate on a visible screen was not checked.

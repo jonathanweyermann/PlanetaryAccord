@@ -44,7 +44,7 @@ export function generateGatherables(world, forestIndex, biomeCount) {
       add('tree', point);
     }
   }
-  for (let index = 0; index < 620; index++) {
+  for (let index = 0; index < 1200; index++) {
     const point = { x: MAP_MIN + 2 + random() * (MAP_MAX - MAP_MIN - 4), z: MAP_MIN + 2 + random() * (MAP_MAX - MAP_MIN - 4) };
     if (world.shoreDistance(point.x, point.z) < 1) continue;
     const type = world.sample(point.x, point.z);

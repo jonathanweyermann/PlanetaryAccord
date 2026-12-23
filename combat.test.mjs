@@ -202,11 +202,15 @@ test('a rival fleet bombards coastal structures it is at war with', () => {
   game.units.length = 0;
   rival.units.length = 0;
   // Command itself stands out of range inland, so the fleet goes for a solar array on the shore.
-  const heading = [...Array(48).keys()].map((step) => step * Math.PI / 24).find((angle) =>
-    world.shoreDistance(game.home.x + Math.cos(angle) * 34, game.home.z + Math.sin(angle) * 34) < -4);
-  const along = (radius) => ({ x: game.home.x + Math.cos(heading) * radius, z: game.home.z + Math.sin(heading) * radius });
-  const anchorage = along(34);
+  let heading;
   let shore = 34;
+  const along = (radius) => ({ x: game.home.x + Math.cos(heading) * radius, z: game.home.z + Math.sin(heading) * radius });
+  const openSea = () => [...Array(48).keys()].map((step) => step * Math.PI / 24).some((angle) => {
+    heading = angle;
+    return world.shoreDistance(along(shore).x, along(shore).z) < -6;
+  });
+  while (!openSea()) assert(++shore < 110, 'the colony has a coast');
+  const anchorage = along(shore);
   while (world.shoreDistance(along(shore).x, along(shore).z) < 2.5) shore -= 0.5;
   const array = { ...game.buildings[0], ...along(shore), id: game.nextId++, type: 'solar', health: 110, tier: undefined };
   game.buildings.push(array);

@@ -493,8 +493,7 @@ function selectedTrainingBuildings(selection = ownSelection()) {
   const facility = selection[0];
   if (facility?.progress !== 1 || !BUILDINGS[facility.type]?.trains) return [];
   if (selection.length === 1) return selection;
-  return factoryNames[facility.type]
-    && selection.every((building) => building.type === facility.type && building.progress === 1) ? selection : [];
+  return selection.every((building) => factoryNames[building.type] && building.progress === 1) ? selection : [];
 }
 
 function selectedUplink(selection = ownSelection()) {
@@ -862,6 +861,12 @@ function renderNeighbor() {
   }
 }
 
+function rosterOf(list) {
+  const counts = new Map();
+  for (const { type } of list) counts.set(type, (counts.get(type) ?? 0) + 1);
+  return [...counts].map(([type, count]) => `${count} ${UNITS[type]?.label ?? (count > 1 && factoryNames[type] || BUILDINGS[type].name)}`).join(', ');
+}
+
 function refreshSelection(conversions, committedMetal) {
   const list = ownSelection();
   const primary = list[0];
@@ -869,6 +874,7 @@ function refreshSelection(conversions, committedMetal) {
   const facilities = selectedTrainingBuildings(list);
   const facility = facilities[0];
   const groupTraining = facilities.length > 1;
+  const mixedTraining = groupTraining && !allOneType;
   const canTrain = facilities.some((building) => building.health > 0);
   const queues = facilities.map((building) => ({ facility: building, queue: trainingQueue(game, building) }));
   const station = selectedUplink(list);
@@ -888,10 +894,10 @@ function refreshSelection(conversions, committedMetal) {
   let name = 'Select a unit';
   let detail = 'Click a unit or drag to select a squad.';
   if (primary) {
-    symbol = allOneType ? BUILD_ICONS[primary.type] || unitIcon(primary.type) : 'people';
+    symbol = allOneType || mixedTraining ? BUILD_ICONS[primary.type] || unitIcon(primary.type) : 'people';
     const primaryName = (UNITS[primary.type] || BUILDINGS[primary.type]).name;
     const pluralName = factoryNames[primary.type] ?? `${primaryName}${primary.type === 'infantry' ? '' : 's'}`;
-    name = list.length === 1 ? primaryName : allOneType ? `${list.length} ${pluralName}` : `${list.length} units selected`;
+    name = list.length === 1 ? primaryName : allOneType ? `${list.length} ${pluralName}` : `${list.length} ${mixedTraining ? 'factories' : 'units'} selected`;
     if (selectedBuild && primary.progress < 1) {
       if (!hasConstructionAccess(game, primary)) detail = 'Construction paused · Territory access';
       else {
@@ -909,7 +915,7 @@ function refreshSelection(conversions, committedMetal) {
       detail = station.satellite ? 'Orbital survey online' : station.launch ? 'Launch in progress'
         : station.health <= 0 ? 'Disabled · Order a rover to repair' : station.surveyTarget ? 'Survey area selected' : 'Right-click to choose a survey area';
     } else if (groupTraining) {
-      detail = 'Right-click to rally all';
+      detail = mixedTraining ? `${rosterOf(list)} · Right-click to rally` : 'Right-click to rally all';
     } else if (train) {
       detail = rallyCount ? `${rallyCount} rally waypoint${rallyCount === 1 ? '' : 's'}` : 'Right-click to set a rally point';
       if (isCommand) detail = `Tier ${tier} · ${detail}`;
@@ -939,8 +945,7 @@ function refreshSelection(conversions, committedMetal) {
         .map(([type, label]) => [list.filter((unit) => unit.work === type).length, label])
         .filter(([count]) => count)
         .map(([count, label]) => `${count} ${label}`).join(' · ');
-      const roster = allOneType ? '' : [...list.reduce((counts, { type }) => counts.set(type, (counts.get(type) ?? 0) + 1), new Map())]
-        .map(([type, count]) => `${count} ${(UNITS[type] ?? BUILDINGS[type]).label ?? BUILDINGS[type]?.name}`).join(', ');
+      const roster = allOneType ? '' : rosterOf(list);
       const assignment = roster || work || `${list.filter((unit) => unit.order).length} on assignment`;
       detail = queued ? `${assignment} · ${queued} queued per route` : work || `${assignment} · Right-click to order`;
       if (allOneType && UNITS[primary.type]) detail += ` · Per unit: ${unitStats(primary.type)}`;
@@ -967,22 +972,22 @@ function refreshSelection(conversions, committedMetal) {
   if (detailNode.textContent !== detail) detailNode.textContent = detailNode.title = detail;
 
   const troops = list.length && list.every((entity) => UNITS[entity.type]) && !canPatrol && list.some(isMilitary);
-  const actionKey = troops ? 'combat' : citadel ? 'citadel' : station ? 'orbital' : converter ? converter.type : train ? `${facility.type}/${tier}/${groupTraining}` : `build/${buildTier}/${tier}`;
+  const actionKey = troops ? 'combat' : citadel ? 'citadel' : station ? 'orbital' : converter ? converter.type : train ? `${[...new Set(facilities.map(({ type }) => type))]}/${tier}/${groupTraining}` : `build/${buildTier}/${tier}`;
   const tierControls = $('build-tiers');
   tierControls.hidden = train || Boolean(station || converter || citadel || troops);
   for (const button of tierControls.children) button.setAttribute('aria-pressed', String(Number(button.dataset.tier) === buildTier));
-  const types = station || converter || citadel || troops ? [] : train ? BUILDINGS[facility.type].trains : BUILD_TYPES.filter((type) => BUILDINGS[type].tier === buildTier);
+  const types = station || converter || citadel || troops ? [] : train ? [...new Set(facilities.flatMap(({ type }) => BUILDINGS[type].trains))] : BUILD_TYPES.filter((type) => BUILDINGS[type].tier === buildTier);
   if (lastActions !== actionKey) {
     $('action-title').textContent = troops ? 'COMBAT ORDERS' : citadel ? 'CITADEL UPGRADES' : station ? 'ORBITAL UPLINK' : converter ? 'CONVERSION RECIPES'
-      : isCommand ? 'TRAIN AT COMMAND' : groupTraining ? factoryNames[facility.type].toUpperCase() : train ? BUILDINGS[facility.type].name.toUpperCase() : 'CONSTRUCTION';
+      : isCommand ? 'TRAIN AT COMMAND' : mixedTraining ? 'SELECTED FACTORIES' : groupTraining ? factoryNames[facility.type].toUpperCase() : train ? BUILDINGS[facility.type].name.toUpperCase() : 'CONSTRUCTION';
     const cards = types.map((type, index) => {
       const definition = train ? UNITS[type] : BUILDINGS[type];
       const locked = !train && definition.tier > tier;
       const shortcut = !train && `Press ${definition.key ? `${definition.key} or ` : ''}B then ${definition.shortcut.toUpperCase()}.`;
-      const title = groupTraining ? `Queue ${definition.name} at each selected facility for ${fullCost(definition.cost)} per unit. ${definition.role} ${unitStats(type)}. Shift-click to queue up to ${TRAIN_BATCH} per facility.`
+      const title = groupTraining ? `Queue ${definition.name} at each selected facility that trains it for ${fullCost(definition.cost)} per unit. ${definition.role} ${unitStats(type)}. Shift-click to queue up to ${TRAIN_BATCH} per facility.`
         : train ? `Train ${definition.name} for ${fullCost(definition.cost)}. ${definition.role} ${unitStats(type)}. Shift-click to queue up to ${TRAIN_BATCH}.`
         : `${definition.description} ${locked ? `Requires Command Tier ${definition.tier}. ` : ''}Costs ${fullCost(definition.cost)}. ${shortcut}`;
-      return `<button type="button" class="action" data-mode="${train ? 'train' : 'build'}" data-action="${type}" title="${title}" aria-label="${train ? 'Train ' : 'Build '}${definition.name}">${icon(train ? unitIcon(type) : BUILD_ICONS[type])}${train ? `<kbd>${index + 1}</kbd>` : definition.key ? `<kbd>${definition.key}</kbd>` : ''}<strong>${train ? definition.label : definition.name}</strong><span class="cost">${locked ? `Tier ${definition.tier}` : costString(definition.cost)}</span></button>`;
+      return `<button type="button" class="action" data-mode="${train ? 'train' : 'build'}" data-action="${type}" title="${title}" aria-label="${train ? 'Train ' : 'Build '}${definition.name}">${icon(train ? unitIcon(type) : BUILD_ICONS[type])}${train && index < 9 ? `<kbd>${index + 1}</kbd>` : definition.key ? `<kbd>${definition.key}</kbd>` : ''}<strong>${train ? definition.label : definition.name}</strong><span class="cost">${locked ? `Tier ${definition.tier}` : costString(definition.cost)}</span></button>`;
     });
     if (troops) {
       for (const { id, key, name: label, icon: symbolName, title } of COMBAT_COMMANDS) {
@@ -1087,7 +1092,8 @@ function refreshSelection(conversions, committedMetal) {
       continue;
     }
     const definition = (train ? UNITS : BUILDINGS)[type];
-    button.disabled = train ? !canTrain : definition.tier > tier;
+    button.disabled = train ? !facilities.some((building) => building.health > 0 && BUILDINGS[building.type].trains.includes(type))
+      : definition.tier > tier;
     if (train) {
       const error = trainingResourceError(game, definition.cost, committedMetal);
       button.classList.toggle('unaffordable', Boolean(error));
@@ -1306,7 +1312,8 @@ function entityUnder(clientX, clientY, candidates) {
       closest = pixels / radius;
     }
   }
-  return entity;
+  // A Shipyard is far wider than the click circle, and its centre is the open slip between its hulls.
+  return entity ?? view.shipyardAt(clientX, clientY, candidates);
 }
 
 function issueOrder(point, append, terrainEvent) {
@@ -1319,11 +1326,16 @@ function issueOrder(point, append, terrainEvent) {
     return;
   }
   if (!units.length) {
-    const facilities = selectedTrainingBuildings();
+    let facilities = selectedTrainingBuildings();
     if (!facilities.length) { notice('Select a unit or a training facility to issue an order.', true); return; }
-    if (facilities[0].type === 'shipyard' && !game.world.isWater(point.x, point.z)) {
-      notice('Set the Shipyard rally point in water.', true);
-      return;
+    // In a mixed selection, water rallies the Shipyards and land rallies the rest.
+    if (facilities.some((building) => building.type === 'shipyard')) {
+      const water = game.world.isWater(point.x, point.z);
+      facilities = facilities.filter((building) => (building.type === 'shipyard') === water);
+      if (!facilities.length) {
+        notice(water ? 'Set this rally point on land.' : 'Set the Shipyard rally point in water.', true);
+        return;
+      }
     }
     for (const facility of facilities) setRallyPoint(facility, point, append);
   } else if (!terrainEvent) {
@@ -1541,7 +1553,8 @@ function useMap(event, append = false) {
   } else if (orderMode && point) {
     issueOrder(point, append, event);
   } else {
-    const entity = entityUnder(clientX, clientY, [...game.units, ...game.buildings])
+    const candidates = [...game.units, ...game.buildings];
+    const entity = entityUnder(clientX, clientY, candidates) ?? view.entityAtModel(clientX, clientY, candidates)
       ?? (point?.citadelDeck?.factionId === game.country ? point.citadelDeck : null);
     setSelection(entity ? [entity] : [], append);
     if (entity) audio.play('select');
@@ -1660,12 +1673,16 @@ function setMapEvents() {
       const maxX = Math.max(drag.x, event.clientX) - rect.left;
       const minY = Math.min(drag.y, event.clientY) - rect.top;
       const maxY = Math.max(drag.y, event.clientY) - rect.top;
-      const units = game.units.filter((unit) => {
-        const point = view.screenAt(unit, 0.3);
+      const inBox = (entity) => {
+        const point = view.screenAt(entity, 0.3);
         return point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY;
-      });
-      setSelection(units, drag.shift);
-      if (units.length) audio.play('select');
+      };
+      // Units come first. A box without any selects the finished factories in it.
+      const units = game.units.filter(inBox);
+      const boxed = units.length ? units
+        : game.buildings.filter((building) => factoryNames[building.type] && building.progress === 1 && inBox(building));
+      setSelection(boxed, drag.shift);
+      if (boxed.length) audio.play('select');
     } else {
       const entity = useMap(event, drag.shift);
       if (entity && (UNITS[entity.type] || (factoryNames[entity.type] && entity.progress === 1))) {

@@ -2,7 +2,7 @@ import { createGame } from './world.mjs';
 
 // A colony is saved as the difference from a fresh game with the same seed. World generation is deterministic, so
 // terrain, helper functions and everything else that never changed is rebuilt on load instead of being stored.
-const SAVE_VERSION = 1;
+const SAVE_VERSION = 2;
 const origins = new WeakMap();
 const isReference = (value) => typeof value === 'function' || (typeof value === 'object' && value !== null);
 

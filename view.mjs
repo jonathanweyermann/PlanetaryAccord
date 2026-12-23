@@ -66,7 +66,7 @@ function turnToward(from, to, share) {
 
 const softTexture = glowTexture();
 const shadowGeometry = new THREE.PlaneGeometry(2, 2);
-const MIN_ZOOM = 0.065;
+const MIN_ZOOM = 31 / MAP_WIDTH;
 const DUST_COUNT = 260;
 const DUST_LIFETIME = 1.4;
 
@@ -1262,6 +1262,20 @@ export class WorldView {
       if (visuals.has(object)) return visuals.get(object);
     }
     return null;
+  }
+
+  // Clicks anywhere on a Shipyard's deck count, including the water between its two hulls.
+  shipyardAt(clientX, clientY, candidates) {
+    const yards = candidates.filter((entity) => entity.type === 'shipyard');
+    if (!yards.length) return null;
+    const hull = this.entityAtModel(clientX, clientY, yards);
+    if (hull) return hull;
+    this.setPointerRay(clientX, clientY);
+    const { origin, direction } = this.ray.ray;
+    const reach = (WATER_LEVEL - origin.y) / direction.y;
+    const x = origin.x + direction.x * reach;
+    const z = origin.z + direction.z * reach;
+    return yards.find((yard) => Math.abs(x - yard.x) < 2.1 && Math.abs(z - yard.z) < 2.6) ?? null;
   }
 
   constructionAtBar(clientX, clientY, candidates) {

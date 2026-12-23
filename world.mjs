@@ -357,6 +357,9 @@ export function createFog() {
   return { shade: new Uint8Array(size), explored: new Uint8Array(size), visibility: new Uint8Array(size) };
 }
 
+// Fog darkness for each visibility level: unexplored ground first, then explored.
+const FOG_SHADES = Uint8Array.from({ length: 512 }, (_, index) => Math.round((index < 256 ? 120 : 71) * (1 - index % 256 / 255)));
+
 export function updateFog(fog, sources) {
   const { shade, explored, visibility } = fog;
   const feather = 2;
@@ -382,7 +385,7 @@ export function updateFog(fog, sources) {
     }
   }
   for (let index = 0; index < shade.length; index++) {
-    shade[index] = Math.round((explored[index] ? 71 : 120) * (1 - visibility[index] / 255));
+    shade[index] = FOG_SHADES[(explored[index] ? 256 : 0) + visibility[index]];
   }
 }
 
@@ -519,6 +522,7 @@ const siteClearance = 0.06;
 // Buildings must sit at least a rover's width apart, so a gap that looks open can always be driven through.
 export const BUILDING_LANE = 0.8;
 const ROVER_SQUEEZE_CLEARANCE = 0.14;
+const SHORE_ROUTE_MARGIN = 0.32;
 
 export function isBlueprint(building) {
   return building.progress === 0 && building.paidProgress === 0;
@@ -1444,6 +1448,11 @@ function travelEntity(world, entity, target, dt, time, speed, clearance, range, 
   if (world.hasWater && !definition?.swimSpeed) {
     allowed = (point) => canTravelAt(world, entity.type, point) && (!territoryAllows || territoryAllows(point));
   }
+  // Lines are only sampled every half unit, so a route planned right along the waterline could cut a corner the
+  // unit then refuses to cross. Plan a little clear of it, except right beside the unit and its goal.
+  const planned = !world.hasWater || definition?.swimSpeed ? allowed
+    : (point) => allowed(point) && (Math.abs(world.shoreDistance(point.x, point.z)) > SHORE_ROUTE_MARGIN
+      || distance(point, entity) < 1.2 || distance(point, target) < 1.2);
   const arrived = () => distance(entity, target) <= range + 0.0001 && (!canReach || canReach(entity));
   if (arrived()) return true;
   let route = entity.route;
@@ -1455,7 +1464,7 @@ function travelEntity(world, entity, target, dt, time, speed, clearance, range, 
       || (time >= route.retryAt && !route.points.length));
   if (searchAgain) {
     const water = definition?.swimSpeed ? undefined : Boolean(definition?.naval);
-    let found = navigation.route(entity, target, clearance, range, allowed, canReach, null, water);
+    let found = navigation.route(entity, target, clearance, range, planned, canReach, null, water);
     // A boxed-in rover may squeeze through gaps that look open but are narrower than its full clearance.
     if (!found.reaches && entity.type === 'rover' && clearance > ROVER_SQUEEZE_CLEARANCE) {
       const squeeze = navigation.route(entity, target, ROVER_SQUEEZE_CLEARANCE, range, allowed, canReach);
@@ -1498,7 +1507,7 @@ function travelEntity(world, entity, target, dt, time, speed, clearance, range, 
         }
         const local = bypass >= 0;
         const detour = navigation.route(entity, destination, clearance, local ? 0.05 : range,
-          allowed, local ? null : canReach, (from, to) => !traffic(from, to));
+          planned, local ? null : canReach, (from, to) => !traffic(from, to));
         route.avoidAt = time + (detour.reaches ? 0.35 : 0.7);
         if (detour.reaches && local) route.points.splice(0, bypass, ...detour.points);
         else if (detour.reaches) Object.assign(route, detour);

@@ -1,7 +1,5 @@
-const CHORDS = [
-  [45, 52, 55, 59, 64], [41, 48, 52, 55, 60], [48, 55, 59, 62, 67], [43, 50, 55, 57, 62],
-  [45, 52, 60, 64, 67], [38, 45, 53, 57, 60], [41, 48, 55, 60, 64], [43, 50, 55, 59, 62],
-];
+import { BAR_SECONDS, Orchestra } from './music.mjs';
+
 const EFFECTS = {
   select: [[510, 640, 0.09, 0]],
   order: [[400, 565, 0.13, 0], [650, 640, 0.09, 0.07]],
@@ -11,7 +9,8 @@ const EFFECTS = {
   error: [[270, 165, 0.16, 0]],
   underAttack: [[360, 540, 0.25, 0], [360, 540, 0.25, 0.26], [540, 395, 0.29, 0.55]],
 };
-const CHORD_SECONDS = 5;
+// Long enough that a busy frame cannot leave a gap between bars.
+const MUSIC_LOOKAHEAD = 0.9;
 const ATTACK_ALERT_COOLDOWN = 8;
 const COMBAT_BURST_LIMIT = 4;
 const COMBAT_BURST_SECONDS = 0.16;
@@ -19,14 +18,13 @@ const RIFLE_SOUND = { tone: [192, 70, 0.09], noise: [2300, 0.066] };
 const PULSE_SOUND = { tone: [510, 127, 0.15], noise: [1360, 0.084] };
 const HEAVY_SOUND = { tone: [176, 55, 0.24], noise: [730, 0.17] };
 const WEAPON_SOUNDS = { infantry: RIFLE_SOUND, sentinel: RIFLE_SOUND, siege: HEAVY_SOUND, vanguard: HEAVY_SOUND, bastion: HEAVY_SOUND };
-const pitch = (note) => 440 * 2 ** ((note - 69) / 12);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 class GameAudio {
   music = true;
   effects = true;
-  chord = 0;
-  nextChord = 0;
+  bar = 0;
+  nextBar = 0;
   nextAttackAlert = 0;
   combatBurstEnds = 0;
   combatBurstShots = 0;
@@ -39,6 +37,7 @@ class GameAudio {
         this.context = new Audio();
         this.musicBus = this.context.createGain();
         this.musicBus.connect(this.context.destination);
+        this.orchestra = new Orchestra(this.context, this.musicBus);
         this.effectsBus = this.context.createGain();
         this.effectsBus.connect(this.context.destination);
       } catch {
@@ -150,22 +149,11 @@ class GameAudio {
   scheduleMusic() {
     if (!this.music || document.hidden || this.context.state !== 'running') return;
     const now = this.context.currentTime;
-    if (this.nextChord < now) this.nextChord = now + 0.05;
-    if (this.nextChord - now > 0.45) return;
-    const notes = CHORDS[this.chord % CHORDS.length];
-    const start = this.nextChord;
-    notes.forEach((note, index) => {
-      const hz = pitch(note);
-      this.tone(this.musicBus, hz, hz * 0.999, start + index * 0.06, 6.25,
-        index === 0 ? 0.052 : 0.032, 1.5, index === 1 ? 'triangle' : 'sine');
-    });
-    for (const [index, offset] of [0.65, 1.8, 3.05, 3.8].entries()) {
-      const hz = pitch(notes[[1, 3, 4, 2][index]] + 12);
-      this.tone(this.musicBus, hz, hz, start + offset, 1.65, 0.040, 0.045);
-      this.tone(this.musicBus, hz, hz, start + offset + 0.27, 1.25, 0.013, 0.06);
-    }
-    this.chord++;
-    this.nextChord += CHORD_SECONDS;
+    if (this.nextBar < now) this.nextBar = now + 0.05;
+    if (this.nextBar - now > MUSIC_LOOKAHEAD) return;
+    this.orchestra.playBar(this.bar, this.nextBar);
+    this.bar++;
+    this.nextBar += BAR_SECONDS;
   }
 }
 

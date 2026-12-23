@@ -1,9 +1,12 @@
 const BUCKET_SIZE = 8;
 const TILE_SIZE = 1.5;
-const MAX_EXPANSIONS = 24000;
+const MAX_EXPANSIONS = 48000;
 // Enough to walk to the nearest shore when water separates the two points entirely.
 const MAX_STRANDED_EXPANSIONS = 1500;
 const MAX_TRAFFIC_EXPANSIONS = 128;
+// After this many steps a search checks whether its goal is sealed inside a small clearing.
+const POCKET_CHECK_AT = 1000;
+const POCKET_TILES = 500;
 const COAST_TILE_SIZE = 6;
 const COAST_GUIDES = 12;
 const EPSILON = 1e-7;
@@ -125,23 +128,25 @@ export class Navigation {
     if (tiles[goal] !== domain) return null;
     let costs = guides.get(goal);
     if (!costs) {
-      costs = new Uint16Array(tiles.length);
-      const queue = new Uint16Array(tiles.length);
-      let end = 0;
-      queue[end++] = goal;
+      // Walking distance to the goal in tiles, plus one so that zero means unreachable.
+      costs = new Float32Array(tiles.length);
+      const queue = new MinHeap();
+      queue.push({ id: goal, priority: 1 });
       costs[goal] = 1;
-      for (let index = 0; index < end; index++) {
-        const id = queue[index];
+      while (queue.items.length) {
+        const { id, priority } = queue.pop();
+        if (priority > costs[id] + EPSILON) continue;
         const column = id % columns;
         const row = Math.floor(id / columns);
         for (let dz = -1; dz <= 1; dz++) {
           for (let dx = -1; dx <= 1; dx++) {
             if (column + dx < 0 || column + dx >= columns || row + dz < 0 || row + dz >= rows) continue;
             const next = id + dx + dz * columns;
-            if (costs[next] || tiles[next] !== domain) continue;
+            const cost = Math.fround(costs[id] + (dx && dz ? Math.SQRT2 : 1));
+            if (tiles[next] !== domain || (costs[next] && costs[next] <= cost)) continue;
             if (dx && dz && (tiles[id + dx] !== domain || tiles[id + dz * columns] !== domain)) continue;
-            costs[next] = costs[id] + 1;
-            queue[end++] = next;
+            costs[next] = cost;
+            queue.push({ id: next, priority: cost });
           }
         }
       }
@@ -266,6 +271,39 @@ export class Navigation {
       || (shape.kind === 'citadelWall' && shape.entity !== raised)));
   }
 
+  // Whether everything near the target is walled in, by looking outward from it instead of toward it.
+  sealed(target, padding, range, allowed) {
+    const { minX, minZ } = this.bounds;
+    const pointAt = (id) => ({ x: minX + (id % this.columns + 0.5) * TILE_SIZE, z: minZ + (Math.floor(id / this.columns) + 0.5) * TILE_SIZE });
+    const reach = Math.ceil(range / TILE_SIZE) + 1;
+    const column = Math.floor((target.x - minX) / TILE_SIZE);
+    const row = Math.floor((target.z - minZ) / TILE_SIZE);
+    const found = new Set();
+    for (let dz = -reach; dz <= reach; dz++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        if (column + dx < 0 || column + dx >= this.columns || row + dz < 0 || row + dz >= this.rows) continue;
+        const id = (row + dz) * this.columns + column + dx;
+        const point = pointAt(id);
+        // Beyond the target's own reach, only tiles that lead straight to it count.
+        if (distance(point, target) > range && !this.clearLine(target, point, padding, allowed)) continue;
+        if (this.clearLine(point, point, padding, allowed)) found.add(id);
+      }
+    }
+    for (const id of found) {
+      if (found.size > POCKET_TILES) return false;
+      const from = pointAt(id);
+      const at = id % this.columns;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const next = id + dx + dz * this.columns;
+          if (at + dx < 0 || at + dx >= this.columns || next < 0 || next >= this.columns * this.rows || found.has(next)) continue;
+          if (this.clearLine(from, pointAt(next), padding, allowed)) found.add(next);
+        }
+      }
+    }
+    return true;
+  }
+
   route(start, target, padding, range, allowed, canReach, clearTraffic, water) {
     const traversable = (a, b) => (!clearTraffic || clearTraffic(a, b)) && this.clearLine(a, b, padding, allowed);
     const { minX, minZ } = this.bounds;
@@ -336,6 +374,7 @@ export class Navigation {
     // Traffic is a local, moving obstacle. Keep the full search for permanent terrain.
     const limit = clearTraffic ? MAX_TRAFFIC_EXPANSIONS : coastDistance?.separated ? MAX_STRANDED_EXPANSIONS : MAX_EXPANSIONS;
     while (open.items.length && steps++ < limit) {
+      if (steps === POCKET_CHECK_AT && !clearTraffic && !this.wallOpenings.size && this.sealed(target, padding, range, allowed)) break;
       const node = open.pop();
       if (visited.get(node.id) !== node) continue;
       if (!best || node.gap < best.gap) best = node;
