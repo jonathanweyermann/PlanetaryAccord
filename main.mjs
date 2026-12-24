@@ -1,5 +1,5 @@
 import {
-  addUnit, BIOMES, DIFFICULTIES, BUILDINGS, CITADEL_SHIELD, COMMAND_TIERS, ORBITAL_SURVEY, RESEARCH, RESOURCES, UNITS, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
+  addUnit, BIOMES, carriedUnits, freeBerths, orderBoard, orderUnload, DIFFICULTIES, BUILDINGS, CITADEL_SHIELD, COMMAND_TIERS, ORBITAL_SURVEY, RESEARCH, RESOURCES, UNITS, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
   FOG_WIDTH, FOG_DEPTH,
   aimedWallSite, assistConstruction, availableConstructionDeposits, availableCrew, buildingLineSites, buildingSite, canAfford, canTravelAt, capacity, constructionFundingError, constructionMetalCommitted, createFog, distance,
   hasConstructionAccess, highlightedMines, inSight, isBlueprint, isMilitary, maxBuildingHealth, orderFactionAttack,
@@ -349,6 +349,10 @@ function initControls() {
       toggleHarvestPatrolMode();
       return;
     }
+    if (event.target.closest('.unload-button')) {
+      unloadTransports();
+      return;
+    }
     if (!event.target.closest('.order-button')) return;
     if (orderMode) clearMode();
     else {
@@ -551,7 +555,8 @@ function livingGroup(digit) {
   const ids = controlGroups.get(digit);
   if (!ids) return [];
   const members = [...game.units, ...game.buildings].filter((entity) => ids.has(entity.id) && entity.health > 0);
-  controlGroups.set(digit, new Set(members.map((entity) => entity.id)));
+  // Units riding in a transport cannot be selected, but they stay in their group for when they land.
+  controlGroups.set(digit, new Set([...members, ...carriedUnits(game).filter((unit) => ids.has(unit.id))].map((entity) => entity.id)));
   return members;
 }
 
@@ -880,6 +885,7 @@ function refreshSelection(conversions, committedMetal) {
   const station = selectedUplink(list);
   const converter = selectedConverter(list);
   const canPatrol = list.some((entity) => entity.type === 'rover');
+  const canUnload = list.some((entity) => entity.cargo?.length);
   const canTarget = station?.health > 0 && !station.launch && !station.satellite;
   const train = Boolean(facility);
   const isCommand = facility?.type === 'command';
@@ -927,15 +933,21 @@ function refreshSelection(conversions, committedMetal) {
       if (citadel?.shield) detail += ` · ${Math.ceil(citadel.shield.health).toLocaleString()} shield HP`;
     } else if (list.length === 1) {
       const order = primary.order?.kind;
+      const hold = UNITS[primary.type].hold;
       const workNames = { harvest: 'Harvesting', build: 'Building', repair: 'Repairing', capture: 'Capturing relay' };
       const orderNames = { harvest: 'Heading to resources', harvestPatrol: 'Harvest patrol', move: 'Moving', withdraw: 'Withdrawing',
-        attack: 'Engaging', attackMove: primary.order?.loop ? 'On patrol' : primary.engaged ? 'Engaging' : 'Advancing', hold: 'Holding position', build: 'Heading to build site', repair: 'Heading to repair site', capture: 'Heading to relay' };
+        attack: 'Engaging', attackMove: primary.order?.loop ? 'On patrol' : primary.engaged ? 'Engaging' : 'Advancing', hold: 'Holding position', build: 'Heading to build site', repair: 'Heading to repair site', capture: 'Heading to relay',
+        board: 'Boarding transport', load: 'Picking up troops', unload: 'Heading to the landing beach' };
       const status = order === 'build' && !hasConstructionAccess(game, primary.order.building) ? 'Construction paused'
         : primary.route && !primary.route.reaches && !primary.route.points.length
         ? 'Route blocked' : workNames[primary.work] || orderNames[order] || (primary.engaged ? 'Defending' : 'Ready for orders');
       const assignment = order !== 'assist' ? status
         : primary.work || status === 'Route blocked' ? `Assisting rover · ${status}` : 'Assisting rover';
       detail = `${assignment} · ${unitStats(primary.type, primary.health, primary)}`;
+      if (hold) {
+        const aboard = primary.cargo.length ? rosterOf(primary.cargo) : 'Empty · Select troops and right-click this ship to load them';
+        detail = `${assignment} · ${hold - freeBerths(primary)}/${hold} berths · ${aboard} · ${Math.ceil(primary.health)}/${UNITS[primary.type].health} HP`;
+      }
       if (primary.rank) name = `${RANKS[primary.rank].name} ${primaryName}`;
       if (primary.kills) detail += ` · ${primary.kills} kill${primary.kills === 1 ? '' : 's'}`;
       if (primary.queuedOrders.length) detail += ` · ${primary.queuedOrders.length} queued`;
@@ -955,16 +967,17 @@ function refreshSelection(conversions, committedMetal) {
   const orderLabel = primary && (train || canTarget || !selectedBuild)
     ? orderMode ? 'Cancel order' : canTarget ? 'Set survey area' : train ? 'Set rally' : 'Issue order' : '';
   const removeMode = selectedBuild && primary.type !== 'command' ? primary.progress < 1 ? 'cancel' : 'dismantle' : '';
-  const selectionKey = `${symbol}/${name}/${selectionType}/${orderLabel}/${hasRally}/${removeMode}/${primary?.id}/${canPatrol}/${patrolMode}`;
+  const selectionKey = `${symbol}/${name}/${selectionType}/${orderLabel}/${hasRally}/${removeMode}/${primary?.id}/${canPatrol}/${patrolMode}/${canUnload}`;
   const selectionPanel = $('selected-unit');
   if (selectionKey !== lastSelection) {
     const orderButton = orderLabel ? `<button type="button" class="order-button" aria-pressed="${orderMode}">${orderLabel}</button>` : '';
     const patrolButton = canPatrol ? `<button type="button" class="patrol-button" aria-pressed="${patrolMode}" aria-keyshortcuts="P" title="Harvest the area first, then nearby trees and rocks (P)">Harvest patrol</button>` : '';
+    const unloadButton = canUnload ? '<button type="button" class="unload-button" aria-keyshortcuts="U" title="Land everyone at the nearest beach (U). Right-click any land to unload there instead.">Unload troops</button>' : '';
     const clearRally = hasRally ? '<button type="button" class="clear-rally">Clear rally</button>' : '';
     const removeLabel = removeMode === 'cancel' ? 'Cancel construction' : 'Dismantle';
     const removeTitle = removeMode === 'cancel' ? 'Clear this site and refund its construction materials' : 'Clear this site without a refund for the finished building';
     const removeButton = removeMode ? `<button type="button" class="structure-remove" data-remove-building="${removeMode}" data-building-id="${primary.id}" title="${removeTitle}">${removeLabel}</button>` : '';
-    selectionPanel.innerHTML = `<div class="selection-emblem">${icon(symbol)}</div><div><div class="selection-name">${name}</div><div class="selection-detail"></div>${orderButton}${patrolButton}${clearRally}${removeButton}</div>`;
+    selectionPanel.innerHTML = `<div class="selection-emblem">${icon(symbol)}</div><div><div class="selection-name">${name}</div><div class="selection-detail"></div>${orderButton}${patrolButton}${unloadButton}${clearRally}${removeButton}</div>`;
     $('selection-type').textContent = selectionType;
     lastSelection = selectionKey;
   }
@@ -1203,6 +1216,18 @@ function issueCombatMove(point, append, event, patrol = combatMode === 'patrol')
   finishMapOrder(point, append, true);
 }
 
+function unloadTransports() {
+  const ships = game.units.filter((unit) => selected.has(unit.id) && unit.cargo?.length);
+  if (!ships.length) { notice('Select a transport with troops aboard.', true); return; }
+  const errors = ships.map((ship) => orderUnload(game, ship)).filter(Boolean);
+  if (errors.length === ships.length) notice(errors[0], true);
+  else {
+    notice('Unloading at the nearest beach.');
+    audio.play('order');
+  }
+  refreshSelection();
+}
+
 function selectArmy() {
   const army = game.units.filter((unit) => isMilitary(unit) && unit.health > 0);
   if (!army.length) { notice('No military units yet. Train Infantry at Command.', true); return; }
@@ -1354,6 +1379,16 @@ function issueTerrainOrder(units, point, { clientX, clientY }, append) {
   if (point.citadelDeck?.factionId === game.country && units.some((unit) => ['infantry', 'sentinel'].includes(unit.type))) {
     return orderUnits(units, point, append);
   }
+  const passengers = units.filter((unit) => !UNITS[unit.type].naval);
+  if (passengers.length) {
+    const transports = game.units.filter((unit) => UNITS[unit.type].hold && unit.health > 0);
+    const ship = view.entityAtModel(clientX, clientY, transports) || entityUnder(clientX, clientY, transports);
+    if (ship) {
+      const { error, count, left } = orderBoard(game, passengers, ship, append);
+      notice(error || `${count} unit${count === 1 ? '' : 's'} boarding.${left ? ` No room for ${left} more.` : ''}`, Boolean(error));
+      return !error;
+    }
+  }
   const sight = sightSources(game);
   if (units.some(isMilitary)) {
     const targets = [...game.factions.values()].filter((faction) => faction !== game)
@@ -1452,9 +1487,16 @@ function orderUnits(units, point, append, enemy) {
     for (const unit of infantry) setUnitOrder(unit, { kind: 'move', ...point }, append);
     return Boolean(infantry.length);
   }
-  const eligible = units.filter((unit) => (enemy && isMilitary(unit)) || canTravelAt(game.world, unit.type, point));
+  // A loaded transport sent to dry land puts its troops ashore there.
+  const landing = game.world.isWater(point.x, point.z) ? [] : units.filter((unit) => unit.cargo?.length || (append && unit.order?.kind === 'load'));
+  const landingErrors = landing.map((ship) => orderUnload(game, ship, point, append)).filter(Boolean);
+  if (landingErrors.length) notice(landingErrors[0], true);
+  const eligible = units.filter((unit) => !landing.includes(unit)
+    && ((enemy && isMilitary(unit)) || canTravelAt(game.world, unit.type, point)));
   if (!eligible.length) {
-    notice(game.world.isWater(point.x, point.z) ? 'Only ships and Construction Rovers can enter water.' : 'Ships must stay in water.', true);
+    if (landing.length) return landingErrors.length < landing.length;
+    notice(game.world.isWater(point.x, point.z) ? 'Only ships and Construction Rovers can enter water. A Troop Transport carries other units across.'
+      : units.some((unit) => UNITS[unit.type].hold) ? 'This transport is empty. Select troops and right-click it to load them.' : 'Ships must stay in water.', true);
     return false;
   }
   const slots = formationSlots(eligible, point);
@@ -1779,6 +1821,7 @@ function setMapEvents() {
       const command = COMBAT_COMMANDS.find((item) => item.key.toLowerCase() === key);
       if (command) { event.preventDefault(); combatCommand(command.id); return; }
       if (key === 'q') { event.preventDefault(); selectArmy(); return; }
+      if (key === 'u') { event.preventDefault(); unloadTransports(); return; }
       if (key === 'j') { event.preventDefault(); jumpToAlert(); return; }
       if (key === '.') { event.preventDefault(); selectIdleWorkers(event.shiftKey); return; }
     }

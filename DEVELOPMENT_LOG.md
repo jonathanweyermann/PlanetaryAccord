@@ -279,3 +279,17 @@ Five AI colonies, including one in the player's seat, played whole matches in a 
 ### Known limits
 - Cautious neighbours can stay at peace for a whole match and pile up metal. AI colonies do not build Frontier Citadels.
 - Matches were simulated at 0.1-second steps on Standard. Relaxed and Hard were not compared, and no human has played against the new rivals.
+
+## 2026-12-24 — Troop transports
+
+- New ship at the Shipyard: the Troop Transport (74 metal, 40 energy, 290 HP, unarmed). Its hold has 12 berths: one each for foot troops and scouts, two for a Rover or Skirmisher, three for a Vanguard or Siege Crawler.
+- Controls: select troops and right-click a transport to load them. Right-click land with a loaded transport to put them ashore there, or press U to unload at the nearest beach. Troops walk on to the clicked point, and attack-move if it lies in enemy land. Shift queues these orders as usual.
+- `findLanding` picks the nearest beach that the ship can lie at and the troops can walk from. Loading and unloading both use it.
+- Units aboard leave `state.units` and ride in `ship.cargo`. They cannot be seen, targeted or selected, still count as crew, army strength and surviving Rovers, and are saved with the ship. If the ship sinks, they are lost.
+- Transports are unarmed, so they may cross foreign waters without causing a border incident. Troops they land count as intruders, and a ceasefire keeps them out. Troops caught behind a closed border can still be picked up.
+- Rivals: colonies with a Shipyard build a transport, and a second one during a war. When they are strong enough, they send part of the army to land near the rival's Command. If peace comes first, the convoy turns back, and ships collect troops left on foreign shores.
+- The model comes from `assets/models/transport.forma`, built with `tools/model-ships.mjs`.
+
+### Known limits
+- Only colonies with a Shipyard use transports, which mostly means warlike ones. They do not start wars by sea, escort their transports, or aim for lightly defended beaches.
+- AI Gunboats and Frigates still seldom reach their targets. That problem is older than this change.

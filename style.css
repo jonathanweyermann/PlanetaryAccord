@@ -186,10 +186,10 @@ kbd { display: inline-block; padding: 2px 4px; background: #222e2b; border: 1px 
 .selection-emblem .icon { width: 30px; height: 30px; }
 .selection-name { margin-bottom: 4px; color: #f2f6ef; font-size: 15px; line-height: 1.17; font-weight: 650; }
 .selection-detail { color: #b4c1b6; font-size: 12px; line-height: 1.2; }
-.order-button, .patrol-button, .clear-rally, .structure-remove { margin-top: 4px; padding: 1px 5px; border-radius: 2px; background: #24362e; border: 1px solid #536c5d; font-size: 11px; color: var(--mint); }
-.patrol-button { margin-inline-start: 4px; }
+.order-button, .patrol-button, .unload-button, .clear-rally, .structure-remove { margin-top: 4px; padding: 1px 5px; border-radius: 2px; background: #24362e; border: 1px solid #536c5d; font-size: 11px; color: var(--mint); }
+.patrol-button, .unload-button { margin-inline-start: 4px; }
 .clear-rally { margin-left: 4px; color: var(--amber); }
-.order-button:hover, .order-button[aria-pressed='true'], .patrol-button:hover, .patrol-button[aria-pressed='true'], .clear-rally:hover { background: #3a5345; }
+.order-button:hover, .order-button[aria-pressed='true'], .patrol-button:hover, .unload-button:hover, .patrol-button[aria-pressed='true'], .clear-rally:hover { background: #3a5345; }
 .structure-remove { color: #ffca9f; border-color: #94745a; background: #372e25; }
 .order-button + .structure-remove, .clear-rally + .structure-remove { margin-inline-start: 4px; }
 .structure-remove:hover { background: #4b362c; border-color: #ffca9f; }

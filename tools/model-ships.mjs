@@ -46,7 +46,7 @@ function pack({ name, origin, positions, colors, indices }) {
 }
 
 const ships = {};
-for (const type of ['cutter', 'gunboat', 'frigate']) {
+for (const type of ['cutter', 'transport', 'gunboat', 'frigate']) {
   const session = engine.createSession();
   try {
     const code = await readFile(new URL(`${type}.forma`, models), 'utf8');

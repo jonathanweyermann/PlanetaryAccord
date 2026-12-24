@@ -57,7 +57,7 @@ test('land routes detour around long inlets and rovers can swim across them', ()
   assert(distance(rover, goal) < 0.1);
 });
 
-test('rovers build floating shipyards and all three ships launch and rally in water', () => {
+test('rovers build floating shipyards and every kind of ship launches and rallies in water', () => {
   const game = coastalGame();
   const { world } = game;
   const [rover] = game.units;
@@ -92,6 +92,8 @@ test('rovers build floating shipyards and all three ships launch and rally in wa
     tick(game, 1);
     assert.equal(boat.order, null);
     assert(world.isWater(boat.x, boat.z));
+    // Leave the rally point free for the next ship.
+    game.units = game.units.filter((unit) => unit !== boat);
   }
 });
 

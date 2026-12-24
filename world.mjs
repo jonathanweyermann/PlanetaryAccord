@@ -125,7 +125,7 @@ export const BUILDINGS = {
       biomass: { inputs: { food: 78, energy: 36 }, output: 36 } } },
   foundry: { name: 'Heavy Foundry', tier: 3, shortcut: 'd', cost: { metal: 155, biomass: 70, crystal: 35 }, time: 48, health: 210, trains: ['vanguard', 'siege', 'drone'], description: 'Trains Vanguards, Siege Crawlers, and Survey Drones.' },
   shipyard: { name: 'Shipyard', tier: 2, shortcut: 'j', cost: { metal: 105, biomass: 45, energy: 40 }, time: 38, health: 245, vision: 11,
-    trains: ['cutter', 'gunboat', 'frigate'], description: 'Rovers build this floating yard in open water within your territory. Launches Cutters, Gunboats, and Frigates.' },
+    trains: ['cutter', 'transport', 'gunboat', 'frigate'], description: 'Rovers build this floating yard in open water within your territory. Launches Cutters, Transports, Gunboats, and Frigates.' },
   citadel: { name: 'Frontier Citadel', tier: 3, shortcut: 'q', cost: { metal: 1800, biomass: 720, energy: 450, crystal: 240, vent: 160 }, time: 230, health: 4200, vision: 43,
     description: 'Grades its own 56 × 48 site, including ridges and forests. Can build in any territory. Existing buildings are kept or moved clear of the walls. Infantry can use the wall walk.' },
   fusion: { name: 'Fusion Plant', tier: 3, shortcut: 'e', cost: { metal: 140, biomass: 70, vent: 45 }, time: 44, produces: 'energy', output: 4.2, description: 'Generates large amounts of energy. Volcanic sites yield more.' },
@@ -162,6 +162,8 @@ export const UNITS = {
     role: 'Fast, light scout with the widest vision of any mobile unit.' },
   cutter: { name: 'Survey Cutter', label: 'Cutter', naval: true, radius: 0.69, speed: 5.8, vision: 16, health: 105,
     time: 20, cost: { metal: 44, energy: 27 }, role: 'Fast reconnaissance boat for charting coastlines and screening the fleet.' },
+  transport: { name: 'Troop Transport', label: 'Transport', naval: true, radius: 1.2, speed: 4, vision: 11, health: 290, hold: 12,
+    time: 28, cost: { metal: 74, energy: 40 }, role: 'Unarmed landing ship that carries ground units across water. Everyone aboard is lost if it sinks.' },
   gunboat: { name: 'Patrol Gunboat', label: 'Gunboat', naval: true, radius: 1.0, speed: 4.5, vision: 11, health: 205,
     time: 27, cost: { metal: 68, energy: 38 }, role: 'Escorts rovers and intercepts enemies in coastal waters.',
     combat: { damage: 24, range: 7.4, cooldown: 0.95, shell: 0.29 } },
@@ -282,9 +284,17 @@ export function createGame(seed, options = {}) {
   return state;
 }
 
+// Room each ground unit takes up in a transport's hold: foot soldiers and scouts one berth, vehicles more.
+const BERTHS = { rover: 2, skirmisher: 2, vanguard: 3, siege: 3 };
+export const berths = (type) => UNITS[type].naval ? Infinity : BERTHS[type] ?? 1;
+export const freeBerths = (ship) => (UNITS[ship.type].hold ?? 0) - (ship.cargo ?? []).reduce((sum, unit) => sum + berths(unit.type), 0);
+// Units riding in transports are off the map, but they still belong to the colony.
+export const carriedUnits = (state) => state.units.flatMap((unit) => unit.cargo ?? []);
+
 export function addUnit(state, type, x, z) {
   const unit = { id: state.nextId++, factionId: state.country, type, x, z, heading: 0, health: UNITS[type].health,
     territory: state.country, order: null, queuedOrders: [], work: null, cooldown: 0, experience: 0, rank: 0, kills: 0 };
+  if (UNITS[type].hold) unit.cargo = [];
   state.units.push(unit);
   return unit;
 }
@@ -1029,7 +1039,7 @@ export function trainingTime(type, facility) {
 
 export function availableCrew(state) {
   const training = state.buildings.reduce((total, building) => total + (trainingQueue(state, building)?.length ?? 0), 0);
-  return Math.max(0, state.population - state.units.length - training);
+  return Math.max(0, state.population - state.units.length - carriedUnits(state).length - training);
 }
 
 export function constructionMetalCommitted(state) {
@@ -1217,7 +1227,7 @@ function intrudingUnits(state, other) {
 }
 
 function militaryStrength(state) {
-  return [...state.units, ...state.buildings].reduce((total, entity) => {
+  return [...state.units, ...carriedUnits(state), ...state.buildings].reduce((total, entity) => {
     const weapon = (UNITS[entity.type] ?? BUILDINGS[entity.type]).combat;
     return total + (weapon && entity.health > 0 && (entity.progress ?? 1) === 1
       ? (entity.health / 12 + weapon.damage / weapon.cooldown) * (entity.progress === undefined ? 1 : 0.65) : 0);
@@ -1228,7 +1238,7 @@ function militaryStrength(state) {
 // colonies are, so deposits on the near side of a distant rival's territory still count.
 // Strength that can actually take the field: units only, no towers or command batteries.
 function fieldStrength(state) {
-  return state.units.reduce((total, unit) => {
+  return [...state.units, ...carriedUnits(state)].reduce((total, unit) => {
     const weapon = UNITS[unit.type].combat;
     return total + (weapon && unit.health > 0 ? unit.health / 12 + weapon.damage / weapon.cooldown : 0);
   }, 0);
@@ -1317,7 +1327,7 @@ function protectedBorder(state, other) {
 
 function trackMilitaryTerritory(state, unit, order) {
   const owner = territoryOwner(state.world, unit);
-  if (owner && owner !== state.country && protectedBorder(state, owner) && order?.kind !== 'withdraw') {
+  if (owner && owner !== state.country && protectedBorder(state, owner) && !['withdraw', 'board'].includes(order?.kind)) {
     unit.territory = owner;
     retreatUnit(state, unit, owner);
     return;
@@ -1761,6 +1771,155 @@ function progressHarvestPatrol(state, unit, order, dt) {
   }
 }
 
+const BOARDING_REACH = 5;
+const LOADING_TIME = 60;
+const UNLOAD_INTERVAL = 0.45;
+const LANDING_SEARCH = 120;
+const LANDING_TRIES = 6;
+
+// Finds the beach nearest to a point: water where the ship can lie, with dry ground beside it that is open to vehicles.
+// With `inland` set, troops must also be able to walk between the beach and that point.
+export function findLanding(state, ship, point, inland = null, type = 'vanguard') {
+  const { world } = state;
+  const { navigation } = world;
+  if (!world.hasWater) return null;
+  const draft = unitClearance(ship.type);
+  const afloat = (at) => canTravelAt(world, ship.type, at);
+  const ashore = (at) => canTravelAt(world, type, at);
+  const tried = [];
+  for (let radius = 0; radius <= LANDING_SEARCH; radius += 2) {
+    const count = Math.max(1, Math.ceil(radius * Math.PI));
+    for (let index = 0; index < count; index++) {
+      const angle = index / count * Math.PI * 2;
+      const shore = { x: point.x + Math.cos(angle) * radius, z: point.z + Math.sin(angle) * radius };
+      const depth = world.shoreDistance(shore.x, shore.z);
+      if (depth < 0.7 || depth > 2.4 || !navigation.inBounds(shore) || navigation.intersects(shore, shore, 0.95)) continue;
+      const slope = { x: world.shoreDistance(shore.x + 0.8, shore.z) - world.shoreDistance(shore.x - 0.8, shore.z),
+        z: world.shoreDistance(shore.x, shore.z + 0.8) - world.shoreDistance(shore.x, shore.z - 0.8) };
+      const steep = Math.hypot(slope.x, slope.z);
+      if (steep < 0.1) continue;
+      const reach = depth + draft * 0.9;
+      const berth = { x: shore.x - slope.x / steep * reach, z: shore.z - slope.z / steep * reach };
+      if (world.shoreDistance(berth.x, berth.z) > -draft * 0.6 || !navigation.inBounds(berth) || navigation.intersects(berth, shore, 0.3)
+        || navigation.intersects(berth, berth, draft)) continue;
+      if (tried.some((other) => distance(other, shore) < 9)) continue;
+      tried.push(shore);
+      if ((!inland || navigation.route(inland, shore, unitClearance(type), 1, ashore, null, null, false).reaches)
+        && navigation.route(ship, berth, draft, 0.4, afloat, null, null, true).reaches) return { x: berth.x, z: berth.z, shore };
+      if (tried.length >= LANDING_TRIES) return null;
+    }
+  }
+  return null;
+}
+
+const widest = (units) => units.reduce((best, unit) => unitClearance(unit.type) > unitClearance(best) ? unit.type : best, units[0]?.type);
+
+// Sends ground units to a transport, which sails to the nearest beach to pick them up.
+export function orderBoard(state, units, ship, append = false) {
+  if (!UNITS[ship?.type]?.hold || ship.health <= 0 || !state.units.includes(ship)) return { error: 'Choose a Troop Transport to board.' };
+  const troops = units.filter((unit) => unit.health > 0 && !UNITS[unit.type].naval && state.units.includes(unit))
+    .sort((a, b) => distance(a, ship) - distance(b, ship));
+  if (!troops.length) return { error: 'Only ground units can board a transport.' };
+  const boarding = (unit) => [unit.order, ...unit.queuedOrders].some((order) => order?.kind === 'board' && order.target === ship);
+  let room = freeBerths(ship) - state.units.reduce((sum, unit) => sum + (boarding(unit) && !troops.includes(unit) ? berths(unit.type) : 0), 0);
+  const party = troops.filter((unit) => berths(unit.type) <= room && (room -= berths(unit.type)) >= 0);
+  if (!party.length) return { error: 'This transport is full.' };
+  const pickup = !append && ship.order?.kind === 'load' ? ship.order : null;
+  const landing = pickup ?? findLanding(state, ship, party[0], party[0], widest(party));
+  if (!landing) return { error: 'There is no beach that both the transport and these units can reach.' };
+  if (!pickup) setUnitOrder(ship, { kind: 'load', ...landing }, append);
+  else pickup.until = undefined;
+  for (const unit of party) {
+    // Boarding counts as leaving, so troops may cross the land they stand in even after a ceasefire closes it.
+    setUnitOrder(unit, { kind: 'board', target: ship, x: landing.shore.x, z: landing.shore.z,
+      fromFaction: territoryOwner(state.world, unit) }, append);
+  }
+  return { count: party.length, left: troops.length - party.length };
+}
+
+// Lands everyone aboard at the beach nearest to a point. Troops then head for the point itself when it is on dry land.
+export function orderUnload(state, ship, point = null, append = false, extra = {}) {
+  if (!ship?.cargo?.length && !(append && ship?.order)) return 'This transport is empty.';
+  const goal = point && !state.world.isWater(point.x, point.z) ? { x: point.x, z: point.z } : null;
+  const landing = findLanding(state, ship, point ?? ship, goal, widest(ship.cargo) ?? 'vanguard');
+  if (!landing) return point ? 'The transport cannot reach a beach near there.' : 'There is no beach nearby.';
+  const owner = territoryOwner(state.world, landing.shore);
+  if (owner && owner !== state.country && protectedBorder(state, owner) && ship.cargo.some(isMilitary)) {
+    return `The border of ${state.factions.get(owner).name} is closed to your troops.`;
+  }
+  setUnitOrder(ship, { kind: 'unload', ...landing, goal, ...extra }, append);
+  return null;
+}
+
+function boardShip(state, unit, order, dt) {
+  const ship = order.target;
+  if (ship.health <= 0 || berths(unit.type) > freeBerths(ship)
+    || ![ship.order, ...ship.queuedOrders].some((item) => item?.kind === 'load')) return true;
+  if (distance(unit, ship) > BOARDING_REACH || ship.order?.kind !== 'load' || distance(ship, ship.order) > 0.6) {
+    advanceUnit(state, unit, order, dt, 0.9);
+    return false;
+  }
+  // Boarding takes the unit off the map; whatever was aimed at it loses its target.
+  Object.assign(unit, { aboard: ship.id, order: null, route: null, work: null, engaged: null, alarm: null, post: null });
+  ship.cargo.push(unit);
+  return false;
+}
+
+function unloadShip(state, ship, order, dt) {
+  if (!ship.cargo.length || (order.landed && !state.diplomacy.canAttack(state.country, order.landed))) return true;
+  if (!advanceUnit(state, ship, order, dt, 0.4)) return false;
+  if (state.time < (order.next ?? 0)) return false;
+  order.next = state.time + UNLOAD_INTERVAL;
+  order.until ??= state.time + LOADING_TIME;
+  const [unit] = ship.cargo;
+  const spot = landingSpot(state, ship, unit.type, order.shore);
+  if (!spot) {
+    if (state.time < order.until) return false;
+    log(state, 'The landing beach is blocked. Choose another place to unload.');
+    return true;
+  }
+  ship.cargo.shift();
+  delete unit.aboard;
+  Object.assign(unit, spot, { heading: Math.atan2(spot.x - ship.x, spot.z - ship.z) });
+  if (order.landed) unit.landed = order.landed;
+  else delete unit.landed;
+  state.units.push(unit);
+  if (order.goal) {
+    const owner = territoryOwner(state.world, order.goal);
+    const hostile = isMilitary(unit) && owner && owner !== state.country && state.diplomacy.canAttack(state.country, owner);
+    // Spread out around the goal instead of crowding onto one spot.
+    order.landedCount = (order.landedCount ?? 0) + 1;
+    const spread = 1.7 * Math.sqrt(order.landedCount - 1);
+    const place = { x: order.goal.x + Math.cos(order.landedCount * 2.4) * spread, z: order.goal.z + Math.sin(order.landedCount * 2.4) * spread };
+    const open = canTravelAt(state.world, unit.type, place) && state.world.navigation.clearLine(order.goal, place, unitClearance(unit.type));
+    setUnitOrder(unit, { kind: hostile ? 'attackMove' : 'move', ...(open ? place : order.goal) });
+  } else {
+    // Clear the beach for whoever is next.
+    const away = { x: spot.x + (spot.x - ship.x) * 0.8, z: spot.z + (spot.z - ship.z) * 0.8 };
+    if (canTravelAt(state.world, unit.type, away) && state.world.navigation.clearLine(spot, away, unitClearance(unit.type))) setUnitOrder(unit, { kind: 'move', ...away });
+  }
+  if (!ship.cargo.length) log(state, 'Transport unloaded.');
+  return !ship.cargo.length;
+}
+
+function landingSpot(state, ship, type, shore) {
+  const { world } = state;
+  const clearance = unitClearance(type);
+  const radius = unitHitRadius(type);
+  const neighbors = nearbyUnits(state, shore, 8, ship);
+  for (let ring = 0; ring <= 4.5; ring += 0.9) {
+    const count = Math.max(1, Math.round(ring * 7));
+    for (let index = 0; index < count; index++) {
+      const angle = index / count * Math.PI * 2;
+      const point = { x: shore.x + Math.cos(angle) * ring, z: shore.z + Math.sin(angle) * ring };
+      if (world.shoreDistance(point.x, point.z) < 0.5 || !world.navigation.inBounds(point)
+        || !world.navigation.clearLine(shore, point, clearance) || unitInPath(neighbors, point, point, radius)) continue;
+      return point;
+    }
+  }
+  return null;
+}
+
 function progressOrder(state, unit, order, dt) {
   switch (order.kind) {
     case 'move':
@@ -1818,6 +1977,17 @@ function progressOrder(state, unit, order, dt) {
     }
     case 'hold':
       return false;
+    case 'board':
+      return boardShip(state, unit, order, dt);
+    case 'load': {
+      if (!advanceUnit(state, unit, order, dt, 0.4)) return false;
+      const waiting = state.units.some((other) => other.health > 0 && [other.order, ...other.queuedOrders]
+        .some((item) => item?.kind === 'board' && item.target === unit));
+      order.until ??= state.time + LOADING_TIME;
+      return !waiting || state.time >= order.until;
+    }
+    case 'unload':
+      return unloadShip(state, unit, order, dt);
     case 'capture': {
       const relay = order.target;
       if (relay.owner || unit.type !== 'rover') return true;
@@ -1935,7 +2105,7 @@ function enemyTargets(state) {
 // Lower is better: near threats first, then wounded ones, with siege guns preferring structures.
 function targetPriority(state, unit, weapon, target) {
   const structure = target.progress !== undefined;
-  const armed = structure ? BUILDINGS[target.type].combat : target.factionId ? isMilitary(target) : target.kind !== 'hive';
+  const armed = structure ? BUILDINGS[target.type].combat : target.factionId ? isMilitary(target) || target.cargo?.length : target.kind !== 'hive';
   let score = distance(unit, weaponTarget(unit, target)) / weapon.range;
   score += armed ? structure ? 0.35 : 0 : structure ? 1.5 : 0.9;
   if (structure && weapon.siege) score -= 1.6;
@@ -2055,10 +2225,11 @@ function progressOrders(state, dt) {
     else if (progressOrder(state, unit, order, dt) && unit.order === order) finishUnitOrder(unit);
   }
   for (const unit of assistants) progressRoverAssist(state, unit, unit.order, dt);
+  if (state.units.some((unit) => unit.aboard)) state.units = state.units.filter((unit) => !unit.aboard);
 }
 
 function mayEngage(state, target) {
-  if (!(target?.health > 0)) return false;
+  if (!(target?.health > 0) || target.aboard) return false;
   return target.factionId ? state.diplomacy.canAttack(state.country, target.factionId) : state.hostiles.includes(target);
 }
 
@@ -2069,7 +2240,7 @@ function leaveUnitRemains(state, unit) {
 
 function checkDefeat(colony) {
   const command = colony.buildings[0];
-  if (colony.defeat || command.health > 0 || colony.units.some((unit) => unit.type === 'rover' && unit.health > 0)) return;
+  if (colony.defeat || command.health > 0 || [...colony.units, ...carriedUnits(colony)].some((unit) => unit.type === 'rover' && unit.health > 0)) return;
   colony.defeat = { time: colony.time, by: command.disabledBy ?? null };
   colony.lastAction = 'Defeated';
   const { world, country } = colony;
@@ -2200,6 +2371,15 @@ function selfRepair(state, dt) {
   }
 }
 
+// Everyone aboard goes down with the ship.
+function sinkCargo(state, victim, ship) {
+  const lost = ship.cargo.splice(0);
+  for (const unit of lost) unit.health = 0;
+  victim.stats.losses += lost.length;
+  if (state) state.stats.kills += lost.length;
+  log(victim, `${lost.length} unit${lost.length === 1 ? '' : 's'} went down with the ${UNITS[ship.type].name}.`);
+}
+
 function reportCombatLoss(state, target) {
   target.health = 0;
   if (!target.factionId) {
@@ -2214,6 +2394,7 @@ function reportCombatLoss(state, target) {
   const victim = state.factions.get(target.factionId);
   const building = target.progress !== undefined;
   victim.stats[building ? 'structuresLost' : 'losses']++;
+  if (target.cargo?.length) sinkCargo(state, victim, target);
   if (building || isMilitary(target)) state.diplomacy.reportLoss(state.country, victim.country, building);
   const name = (UNITS[target.type] ?? BUILDINGS[target.type]).name;
   const outcome = target.type === 'command' ? 'disabled' : 'destroyed';
@@ -2467,7 +2648,7 @@ function advanceFoodSupply(state, foodRate, dt) {
   }
   if (foodRate >= 0 || food > 0) { state.famine = 0; return; }
   state.famine = (state.famine || 0) + dt;
-  const floor = Math.max(4, state.units.length);
+  const floor = Math.max(4, state.units.length + carriedUnits(state).length);
   if (state.famine < FAMINE_DEPARTURE_INTERVAL || state.population <= floor) return;
   state.famine = 0;
   state.population--;
@@ -2477,6 +2658,7 @@ function advanceFoodSupply(state, foodRate, dt) {
 function advanceColony(state, dt) {
   state.units = state.units.filter((unit) => {
     if (unit.health > 0) return true;
+    if (unit.cargo?.length) sinkCargo(null, state, unit);
     leaveUnitRemains(state, unit);
     return false;
   });
@@ -2718,7 +2900,7 @@ function abandonBlockedOrders(colony) {
       markOutOfReach(colony, order.kind === 'harvest' ? order.deposit : order.target);
       // Ground troops that cannot get through to a rival's land leave that front to the fleet for a while.
       const rival = colony.factions.get(order.target?.factionId);
-      if (rival && !UNITS[unit.type].naval && territoryOwner(colony.world, order.target) === rival.country) markOutOfReach(colony, rival);
+      if (rival && !UNITS[unit.type].naval && !unit.landed && territoryOwner(colony.world, order.target) === rival.country) markOutOfReach(colony, rival);
       finishUnitOrder(unit);
     }
   }
@@ -2852,7 +3034,7 @@ function planRecruits(colony, rates, underThreat) {
   if (rates.metal <= 0 || rates.food <= 0) return;
   const tier = commandTier(colony);
   const queues = colony.buildings.map((building) => trainingQueue(colony, building) ?? []);
-  const roster = [...colony.units, ...queues.flat()];
+  const roster = [...colony.units, ...carriedUnits(colony), ...queues.flat()];
   if (roster.length >= colony.population - 1) return;
   const count = (type) => roster.filter((unit) => unit.type === type).length;
   // Standing armies are capped by temperament so wars are contests, not massacres of 90-unit hordes.
@@ -2865,7 +3047,13 @@ function planRecruits(colony, rates, underThreat) {
   const army = roster.filter((unit) => UNITS[unit.type].combat && !UNITS[unit.type].naval).length;
   const rovers = count('rover') < Math.min(tier === 1 ? 5 : 6, Math.ceil(colony.population / 4));
   const [harbor] = operational('shipyard');
-  const fleet = roster.filter((unit) => UNITS[unit.type].naval).length;
+  const fleet = roster.filter((unit) => UNITS[unit.type].combat && UNITS[unit.type].naval).length;
+  // One transport for colonies that like to fight, two once there is a war to carry troops to.
+  if (harbor && count('transport') < (atWarWith(colony).length ? 2 : 1) && count('rover') >= 2 && army >= 5
+    && canAfford(colony, UNITS.transport.cost) && !queueUnit(colony, 'transport', 1, harbor)) {
+    colony.lastAction = 'Launching a Troop Transport';
+    return;
+  }
   if (harbor && fleet < (underThreat ? fleetCap(colony) : 2) && count('rover') >= 2) {
     const ship = fleet % 2 && canAfford(colony, UNITS.frigate.cost) ? 'frigate' : 'gunboat';
     if (canAfford(colony, UNITS[ship].cost) && !queueUnit(colony, ship, 1, harbor)) {
@@ -2951,7 +3139,7 @@ function planMilitary(colony) {
   const combat = colony.units.filter(isMilitary);
   // Colonies that can patch units in the field rotate the wounded out instead of losing them.
   const wounded = (unit, share) => colony.research.has('fieldRepair') && unit.health < UNITS[unit.type].health * share;
-  const available = combat.filter((unit) => (!unit.order || unit.order.patrol) && !wounded(unit, 0.7));
+  const available = combat.filter((unit) => !unit.landed && (!unit.order || unit.order.patrol) && !wounded(unit, 0.7));
   for (const pair of diplomacy.wars(country)) {
     const other = colony.factions.get(pair.factions.find((id) => id !== country));
     const intruders = intrudingUnits(other, country);
@@ -2970,7 +3158,7 @@ function planMilitary(colony) {
     // Offensives that have clearly failed pull back to the towers at home rather than feeding units in one by one.
     const routed = !canAdvance && ours < theirs * 0.6;
     for (const unit of combat) {
-      if (unit.order?.kind !== 'attack' || territoryOwner(world, unit) !== other.country || !(routed || wounded(unit, 0.35))) continue;
+      if (unit.landed || unit.order?.kind !== 'attack' || territoryOwner(world, unit) !== other.country || !(routed || wounded(unit, 0.35))) continue;
       const angle = unit.id * 2.4;
       const post = { x: colony.home.x + Math.cos(angle) * 9, z: colony.home.z + Math.sin(angle) * 9 };
       setUnitOrder(unit, { kind: 'move', ...(canTravelAt(world, unit.type, post) ? post : colony.home) });
@@ -2978,6 +3166,11 @@ function planMilitary(colony) {
     }
     const naval = (unit) => UNITS[unit.type].naval;
     const nearest = (unit, options) => options.reduce((best, enemy) => !best || distance(unit, enemy) < distance(unit, best) ? enemy : best, null);
+    // Troops put ashore have no way back on foot, so they press on with whatever they can reach.
+    for (const unit of combat.filter((item) => item.landed === other.country && !item.order)) {
+      const target = nearest(unit, targets.filter((enemy) => canTravelAt(world, unit.type, enemy)));
+      if (target) orderFactionAttack(colony, [unit], target);
+    }
     const troops = available.filter((unit) => !naval(unit));
     // Routes already keep clear of countries at peace; a front with no way through is left alone until later.
     const ashore = targets.filter((target) => canTravelAt(world, 'infantry', target));
@@ -3030,6 +3223,72 @@ function planMilitary(colony) {
   if (!crossing) { markOutOfReach(colony, target); return; }
   for (const unit of party) setUnitOrder(unit, { kind: 'move', ...crossing, intentFaction: candidate.id });
   colony.lastAction = `Sending a military detachment toward ${target.name}`;
+}
+
+const LANDING_PARTY = 5;
+
+// Runs the transports: assaults on a rival's coast during a war, and the trip home for troops a peace left behind.
+function planLandings(colony) {
+  const ships = colony.units.filter((unit) => UNITS[unit.type].hold && unit.health > 0);
+  if (!ships.length) return;
+  const { world, country } = colony;
+  const wars = atWarWith(colony);
+  const loading = ships.some((ship) => ship.order?.kind === 'load');
+  for (const ship of ships) {
+    // A convoy sails together once every ship has its troops aboard.
+    if (ship.order || !ship.cargo.length || loading) continue;
+    const rival = wars.find((other) => other.country === ship.mission);
+    const goal = rival && clearGround(world, rival.buildings[0]);
+    if (goal && !orderUnload(colony, ship, goal, false, { landed: rival.country })) colony.lastAction = `Landing troops in ${rival.name}`;
+    else {
+      ship.mission = null;
+      if (!orderUnload(colony, ship, clearGround(world, colony.buildings[0]) ?? colony.home)) colony.lastAction = 'Bringing troops home by sea';
+    }
+  }
+  const idle = ships.filter((ship) => !ship.order && !ship.cargo.length && ship.health > UNITS[ship.type].health * 0.5);
+  if (!idle.length || loading) return;
+  const stranded = colony.units.filter((unit) => unit.landed && !wars.some((rival) => rival.country === unit.landed)
+    && (!unit.order || (unit.order.kind === 'withdraw' && unit.route && !unit.route.reaches)));
+  if (stranded.length) {
+    if (!(colony.rescueAt > colony.time)) {
+      colony.rescueAt = colony.time + 30;
+      idle[0].mission = null;
+      if (!orderBoard(colony, stranded, idle[0]).error) colony.lastAction = 'Picking up stranded troops';
+    }
+    return;
+  }
+  if (colony.landingAt > colony.time) return;
+  const strength = fieldStrength(colony);
+  const rival = wars.filter((other) => !other.defeat && strength > fieldStrength(other) * (1.25 - colony.personality.aggression * 0.4)
+    && !intrudingUnits(other, country).length).sort((a, b) => distance(a.home, colony.home) - distance(b.home, colony.home))[0];
+  if (!rival) return;
+  // Part of the army goes by sea; the rest keeps the front at home or attacks overland.
+  const reserve = colony.units.filter((unit) => isMilitary(unit) && !UNITS[unit.type].naval && !unit.landed
+    && (!unit.order || unit.order.patrol || unit.order.muster) && unit.health > UNITS[unit.type].health * 0.7 && territoryOwner(world, unit) === country);
+  if (reserve.length < LANDING_PARTY * 2) return;
+  colony.landingAt = colony.time + 120;
+  const goal = clearGround(world, rival.buildings[0]);
+  if (!goal || !findLanding(colony, idle[0], goal, goal)) { colony.landingAt = colony.time + 300; return; }
+  let party = reserve.sort((a, b) => distance(a, idle[0]) - distance(b, idle[0])).slice(0, Math.floor(reserve.length * 0.6));
+  for (const ship of idle.slice(0, 2)) {
+    if (party.length < LANDING_PARTY - 1 || orderBoard(colony, party, ship).error) break;
+    ship.mission = rival.country;
+    party = party.filter((unit) => unit.order?.kind !== 'board');
+    colony.lastAction = `Embarking troops for ${rival.name}`;
+  }
+}
+
+// Open dry ground beside a building, where vehicles can start and end a route.
+function clearGround(world, building) {
+  const reach = buildingFootprint(building).radius + unitClearance('vanguard') + 1;
+  for (let ring = 0; ring < 5; ring++) {
+    for (let step = 0; step < 16; step++) {
+      const angle = step * Math.PI / 8;
+      const point = { x: building.x + Math.cos(angle) * (reach + ring * 1.5), z: building.z + Math.sin(angle) * (reach + ring * 1.5) };
+      if (canTravelAt(world, 'vanguard', point) && !world.navigation.intersects(point, point, unitClearance('vanguard'))) return point;
+    }
+  }
+  return null;
 }
 
 // Where the road to a rival first enters its land, keeping out of everybody else's.
@@ -3129,9 +3388,10 @@ function planColony(colony) {
   clearGroves(colony, builders);
   sendIdleRovers(colony);
   planRecruits(colony, rates, threatened);
+  planLandings(colony);
   planMilitary(colony);
   for (const unit of colony.units) {
-    if (unit.type === 'rover' || unit.order) continue;
+    if (unit.type === 'rover' || unit.order || unit.landed || UNITS[unit.type].hold) continue;
     // Scouts range steadily farther from home, then tour the other landing zones until every rival has been met.
     if (unit.type === 'scout' && colony.time > 270 && colony.knownFactions.size < colony.factions.size - 1) {
       const stops = colony.world.sectors.filter((sector) => distance(sector.home, colony.home) > 1)
