@@ -247,3 +247,35 @@ The gaps compared with other RTS games were: no attack-move or stances, no veter
 ### Known limits
 - About 1 colony pair in 900 has a land route the pathfinder does not find in one search.
 - The music was measured, not heard. Frame rate on a visible screen was not checked.
+
+## 2026-12-24 — AI self-play: rival behaviour, unit balance, and forest trails
+
+Five AI colonies, including one in the player's seat, played whole matches in a headless script. Before the changes, four 50-minute matches had two wars, two structures razed and nobody defeated. Every colony ran one mine until it was exhausted, upgraded at exactly 10:36, left its rovers idle up to 98% of the time and piled up thousands of unspent energy.
+
+### Forest trails (`trails.mjs`)
+- Dense forest is impassable to vehicles, and the larger maps walled off 77 of 491 deposits and relays on eight test seeds, for the player as well. Now 1 of 1,506 is cut off.
+- Winding trails join each landing zone to its sector's deposits, its relay and the neighbouring landing zones. Trees thin out within 24 units of a landing zone, which leaves room to build.
+- `SAVE_VERSION` is 3, so older saves are refused.
+
+### AI economy
+- Colonies open more mines and Biomass Yards over time, up to four or five mines. Command upgrades follow a schedule set by temperament and difficulty: Tier 2 at about 6 minutes, Tier 3 at about 15.
+- Research runs alongside construction. Surplus pays for a Matter Synthesizer, a second foundry, extra bastions and a larger army.
+- Relays up to 269 units away are claimed. The old 130 limit dated from the smaller map.
+- Crews give up on taps they cannot reach instead of waiting there for good.
+
+### AI war and diplomacy
+- Ambition rises with time at peace, temperament and idle wealth. Old agreements delay a war but no longer rule it out for good. Leaders set on war stop paying compensation, and hold back for the first 8 minutes after the settling-in period.
+- Detachments follow a real land route to the border. They used to head for a point on a straight line, often in open water, and give up at once.
+- Attacking troops fight whoever is in the way, and go after the rovers once Command is nearly down. A Command shot down again within 45 seconds counts once; one match had counted 2,651.
+- Scouts tour the other landing zones until every rival has been met. Colonies train Sentinels against enemy tanks and can assault a hive that raids them.
+
+### Unit balance
+- In equal-cost fights the Vanguard beat everything and the Skirmisher lost to everything. Weapons now have match-ups (`versus`): Skirmishers beat Infantry and Siege Crawlers, Sentinels beat Vanguards, Vanguards beat Infantry, Skirmishers and Siege Crawlers. Siege Crawlers do 60% damage to units and full damage to structures.
+- Skirmisher: 140 health, 15 damage. Sentinel: 175 health. Two Sentinels now bring down a Vanguard; a test used to require the opposite.
+
+### Result
+- Eight matches on seven seeds: before the opening caution was added, the first war came at 9 to 25 minutes and two colonies were eliminated in four 50-minute matches. With it, three of four 30-minute matches had a first war at 15 to 22 minutes, one stayed peaceful, and nobody was eliminated.
+
+### Known limits
+- Cautious neighbours can stay at peace for a whole match and pile up metal. AI colonies do not build Frontier Citadels.
+- Matches were simulated at 0.1-second steps on Standard. Relaxed and Hard were not compared, and no human has played against the new rivals.

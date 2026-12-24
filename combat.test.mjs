@@ -90,9 +90,30 @@ test('siege shells splash troops standing around the target', () => {
   const clear = addUnit(enemy, 'infantry', 20, 15);
   orderHold([target, beside, clear]);
   tick(game, 0.1);
-  assert(target.health < UNITS.infantry.health - 50);
+  assert(target.health < UNITS.infantry.health - 30);
   assert(beside.health < UNITS.infantry.health && beside.health > target.health);
   assert.equal(clear.health, UNITS.infantry.health);
+});
+
+test('every ground unit has a role: equal-cost groups beat what they are made to beat', () => {
+  // Three tanks cost about as much as six light vehicles or Sentinels, or twelve Infantry.
+  const groups = { infantry: 12, skirmisher: 6, sentinel: 6, vanguard: 3, siege: 3 };
+  const winner = (a, b) => {
+    const { game, enemy } = battlefield();
+    const line = (colony, type, x) => Array.from({ length: groups[type] }, (_, index) =>
+      addUnit(colony, type, x, 10 + (index - groups[type] / 2) * 1.5));
+    const left = line(game, a, 21);
+    const right = line(enemy, b, 39);
+    orderAttackMove(game, left, { x: 39, z: 10 });
+    orderAttackMove(enemy, right, { x: 21, z: 10 });
+    const alive = (units) => units.some((unit) => unit.health > 0);
+    for (let round = 0; round < 90 && alive(left) && alive(right); round++) tick(game, 1);
+    return alive(left) && !alive(right) ? a : alive(right) && !alive(left) ? b : null;
+  };
+  for (const [strong, weak] of [['skirmisher', 'infantry'], ['skirmisher', 'siege'], ['vanguard', 'infantry'],
+    ['vanguard', 'skirmisher'], ['vanguard', 'siege'], ['sentinel', 'vanguard']]) {
+    assert.equal(winner(strong, weak), strong, `${strong} against ${weak}`);
+  }
 });
 
 test('kills promote units, and rank and research both raise their figures', () => {

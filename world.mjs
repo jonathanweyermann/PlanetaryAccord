@@ -144,16 +144,20 @@ export const UNITS = {
     role: 'Fast early reconnaissance for finding resources and routes.' },
   infantry: { name: 'Infantry', label: 'Infantry', speed: 3.6, vision: 6, health: 85, time: 16, cost: { metal: 18, food: 12 },
     role: 'Low-cost defenders and rover escorts.', combat: { damage: 11, range: 3.7, cooldown: 0.85 } },
-  skirmisher: { name: 'Skirmisher', label: 'Skirmisher', model: 'rover', scale: 1.15, speed: 4.4, vision: 9, health: 120, time: 21, cost: { metal: 42, energy: 22 },
-    role: 'Fast gun vehicle for flanking and firing on the move.', combat: { damage: 13, range: 5.6, cooldown: 0.75, shell: 0.24 } },
-  sentinel: { name: 'Sentinel', label: 'Sentinel', model: 'infantry', scale: 1.3, speed: 3.0, vision: 8, health: 155, time: 22, cost: { metal: 38, food: 24 },
-    role: 'Armored infantry for holding chokepoints and guarding vehicles.', combat: { damage: 18, range: 4.4, cooldown: 0.95 } },
+  skirmisher: { name: 'Skirmisher', label: 'Skirmisher', model: 'rover', scale: 1.15, speed: 4.4, vision: 9, health: 140, time: 21, cost: { metal: 42, energy: 22 },
+    role: 'Fast gun vehicle. Runs down Infantry and Siege Crawlers; avoid Vanguards.',
+    combat: { damage: 15, range: 5.6, cooldown: 0.75, shell: 0.24, versus: { infantry: 1.5, siege: 1.7 } } },
+  sentinel: { name: 'Sentinel', label: 'Sentinel', model: 'infantry', scale: 1.3, speed: 3.0, vision: 8, health: 175, time: 22, cost: { metal: 38, food: 24 },
+    role: 'Armored infantry with armor-piercing launchers. The answer to Vanguards; keep them clear of Siege Crawlers.',
+    combat: { damage: 18, range: 4.4, cooldown: 0.95, versus: { vanguard: 1.95 } } },
   pathfinder: { name: 'Pathfinder', label: 'Pathfinder', model: 'scout', scale: 1.2, speed: 6.4, vision: 14, health: 95, time: 20, cost: { metal: 34, energy: 30 },
     role: 'Faster scout with a wider view for screening an advance.' },
   vanguard: { name: 'Vanguard', label: 'Vanguard', model: 'rover', scale: 1.55, speed: 3.0, vision: 11, health: 340, time: 32, cost: { metal: 88, energy: 42 },
-    role: 'Heavy frontline tank built to absorb fire and sustain an attack.', combat: { damage: 44, range: 7.2, cooldown: 1.1, shell: 0.32 } },
+    role: 'Heavy frontline tank that rolls over Infantry and light vehicles. Sentinels can pierce its armor.',
+    combat: { damage: 44, range: 7.2, cooldown: 1.1, shell: 0.32 } },
   siege: { name: 'Siege Crawler', label: 'Siege Crawler', model: 'rover', scale: 1.7, speed: 2.25, vision: 12, health: 225, time: 34, cost: { metal: 95, energy: 58 },
-    role: 'Long-range siege gun for hitting structures from behind an escort.', combat: { damage: 64, range: 10.5, cooldown: 2, shell: 0.45, splash: 1.7, siege: true } },
+    role: 'Long-range siege gun that breaks structures and massed foot troops. Needs an escort against vehicles.',
+    combat: { damage: 64, range: 10.5, cooldown: 2, shell: 0.45, splash: 1.7, siege: true, versus: { units: 0.6 } } },
   drone: { name: 'Survey Drone', label: 'Survey Drone', model: 'scout', scale: 0.95, speed: 8, vision: 19, health: 70, time: 24, cost: { metal: 54, energy: 48 },
     role: 'Fast, light scout with the widest vision of any mobile unit.' },
   cutter: { name: 'Survey Cutter', label: 'Cutter', naval: true, radius: 0.69, speed: 5.8, vision: 16, health: 105,
@@ -264,7 +268,7 @@ export function createGame(seed, options = {}) {
       cancelAttacks(factions.get(a), b);
       cancelAttacks(factions.get(b), a);
     },
-  }, { settlementGrace: world.difficulty.settlementGrace, ...options.diplomacy });
+  }, { settlementGrace: world.difficulty.settlementGrace, ambition: world.difficulty.income, ...options.diplomacy });
   for (const colony of factions.values()) colony.diplomacy = diplomacy;
   const state = factions.get(focal.id);
   log(state, 'Command Center operational. Landing zone secured.');
@@ -1793,6 +1797,8 @@ function progressOrder(state, unit, order, dt) {
     case 'attack': {
       const weapon = UNITS[unit.type].combat;
       if (!weapon || !mayEngage(state, order.target)) return true;
+      // Rival troops deal with whoever stands in their way instead of marching past them under fire.
+      if (state.controller === 'ai' && order.target.factionId && engageNearby(state, unit, dt, order, null)) return false;
       const aim = weaponTarget(unit, order.target);
       if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, order.target, aim)) {
         advanceUnit(state, unit, aim, dt, weapon.range - 0.04, (point) => state.world.navigation.clearShot(point, order.target, aim));
@@ -1933,6 +1939,9 @@ function targetPriority(state, unit, weapon, target) {
   let score = distance(unit, weaponTarget(unit, target)) / weapon.range;
   score += armed ? structure ? 0.35 : 0 : structure ? 1.5 : 0.9;
   if (structure && weapon.siege) score -= 1.6;
+  // Whoever is patching up a fallen Command goes first, or the fight for it never ends.
+  if (!structure && target.type === 'rover' && target.work === 'repair' && target.order?.building?.type === 'command'
+    && target.order.building.health < maxBuildingHealth(target.order.building) * 0.15) score -= 3;
   const maximum = structure ? maxBuildingHealth(target) : UNITS[target.type]?.health ?? target.maxHealth ?? target.health;
   score += 0.35 * target.health / maximum;
   // Sticking with the current target avoids flickering between equals.
@@ -2088,6 +2097,7 @@ function checkDefeat(colony) {
 }
 
 export const STRUCTURE_SMALL_ARMS_FACTOR = 0.35;
+const COMMAND_DOWN_INTERVAL = 45;
 
 function absorbCitadelFire(state, attacker, target, aim, weapon) {
   const { world } = state;
@@ -2148,6 +2158,13 @@ export function unitArmor(state, unit) {
   return isMilitary(unit) ? RANKS[unit.rank ?? 0].armor * (1 - researchBonus(state, 'armor')) : 1;
 }
 
+// Some weapons are made for certain targets. Structures and wildlife always take the plain damage.
+export function matchup(attacker, target) {
+  const versus = (UNITS[attacker.type] ?? BUILDINGS[attacker.type])?.combat?.versus;
+  if (!versus || !UNITS[target.type]) return 1;
+  return versus[target.type] ?? versus.units ?? 1;
+}
+
 function creditKill(state, attacker, target) {
   const structure = target.progress !== undefined;
   if (structure) state.stats.razed++;
@@ -2168,7 +2185,7 @@ function creditKill(state, attacker, target) {
 function applySplash(state, attacker, target, hit, weapon, candidates) {
   for (const other of candidates) {
     if (other === target || other.health <= 0 || other.progress !== undefined || distance(other, hit) > weapon.splash) continue;
-    applyCombatDamage(state, attacker, other, unitDamage(state, attacker) * 0.45);
+    applyCombatDamage(state, attacker, other, unitDamage(state, attacker) * matchup(attacker, other) * 0.45);
     if (other.health <= 0) { creditKill(state, attacker, other); reportCombatLoss(state, other); }
   }
 }
@@ -2252,7 +2269,7 @@ function progressCombat(state, dt, shots) {
     const shield = absorbCitadelFire(state, defender, target, aimPoint, { ...weapon, damage: power });
     const hit = shield?.point ?? combatPosition(target, aimPoint);
     const damage = shield?.remaining ?? power;
-    if (damage > 0) applyCombatDamage(state, defender, target, damage);
+    if (damage > 0) applyCombatDamage(state, defender, target, damage * matchup(defender, target));
     if (weapon.splash && !shield) applySplash(state, defender, target, hit, weapon, candidates);
     shots?.push({ weapon: defender.type, source: { x: defender.x, z: defender.z, factionId: defender.factionId },
       impact: { x: hit.x, z: hit.z, factionId: shield?.building.factionId ?? target.factionId, destroyed: target.health <= 0 } });
@@ -2266,7 +2283,13 @@ function progressCombat(state, dt, shots) {
     defender.cooldown = weapon.cooldown;
     defender.fired = state.time;
     defender.shotTarget = hit;
-    if (target.health <= 0) { creditKill(state, defender, target); reportCombatLoss(state, target); }
+    if (target.health > 0) continue;
+    // A Command that is shot down again moments after a rover got it running does not count twice.
+    const repeat = target.type === 'command' && state.time - (target.downAt ?? -Infinity) < COMMAND_DOWN_INTERVAL;
+    if (target.type === 'command') target.downAt = state.time;
+    if (repeat) { target.health = 0; checkDefeat(state.factions.get(target.factionId)); continue; }
+    creditKill(state, defender, target);
+    reportCombatLoss(state, target);
   }
 }
 
@@ -2569,7 +2592,9 @@ function bestConstructionSite(colony, type, rovers) {
     // Prefer surveyed supply sites; fall back to any owned deposit (crystal and vents have no surface supply).
     const owned = colony.supplySites.some((site) => site.type === BUILDINGS[type].deposit) ? colony.supplySites
       : colony.world.deposits.filter((site) => territoryOwner(colony.world, site) === colony.country);
-    for (const site of owned) if (site.type === BUILDINGS[type].deposit) scoreSite(site);
+    // Extra extractors stay within reach of home; a colony without any goes as far as it must.
+    const reach = standing(colony, type) ? EXPANSION_REACH : Infinity;
+    for (const site of owned) if (site.type === BUILDINGS[type].deposit && distance(site, colony.home) < reach) scoreSite(site);
   } else {
     const reach = type === 'shipyard' ? 42 : 27;
     for (let dx = -reach; dx <= reach; dx += 3) {
@@ -2581,8 +2606,25 @@ function bestConstructionSite(colony, type, rovers) {
   return best;
 }
 
+const commandTier = (colony) => colony.buildings[0].tier ?? 1;
+const standing = (colony, type) => colony.buildings.filter((building) => building.type === type
+  && (!building.deposit || building.deposit.amount > 0)).length;
 // Housing beyond this only feeds an idle population; surplus goes into development instead.
-const populationTarget = (colony) => 20 + (colony.buildings[0].tier ?? 1) * 10;
+const populationTarget = (colony) => 15 + commandTier(colony) * 15;
+// Rivals keep pace with their income: a harder setting reaches each milestone sooner, a relaxed one later.
+const AI_MILESTONES = { expansion: 150, tier2: 330, tier3: 840 };
+const milestone = (colony, id) => AI_MILESTONES[id] * (1.2 - colony.personality.economy * 0.3) / colony.world.difficulty.income;
+// How many extractors of a kind a colony wants to run by now. Thrifty and expansive leaders spread out faster.
+function extractorTarget(colony, type) {
+  const { economy, expansion } = colony.personality;
+  if (type === 'mine' && colony.resources.metal > 1200) return 1;
+  const since = colony.time - milestone(colony, 'expansion');
+  if (since < 0) return 1;
+  const growth = 1 + Math.floor(since / (260 - 110 * Math.max(economy, expansion)));
+  if (type === 'mine') return Math.min(growth + 1, 1 + commandTier(colony) + (Math.max(economy, expansion) > 0.6 ? 1 : 0));
+  return colony.resources[BUILDINGS[type].deposit] < 150 ? Math.min(growth, commandTier(colony)) : 1;
+}
+const EXPANSION_REACH = 150;
 
 const atWarWith = (colony) => colony.diplomacy.wars(colony.country)
   .map((pair) => colony.factions.get(pair.factions.find((id) => id !== colony.country)));
@@ -2609,29 +2651,36 @@ function planDevelopment(colony, rates, rovers) {
       : colony.resources.metal < 120 && colony.resources.biomass > 250 ? 'metal' : 'off';
     if (reclaimer.recipe !== recipe) setConverterRecipe(colony, reclaimer, recipe);
   }
+  // Spare energy becomes metal, the resource every army runs short of.
+  for (const synthesizer of colony.buildings) {
+    if (synthesizer.type !== 'synthesizer' || synthesizer.progress < 1) continue;
+    const recipe = colony.resources.energy < 150 || colony.resources.metal > 900 ? 'off'
+      : colony.resources.energy > 300 || synthesizer.recipe === 'metal' ? 'metal' : 'off';
+    if (synthesizer.recipe !== recipe) setConverterRecipe(colony, synthesizer, recipe);
+  }
   if (tier >= 2 && !owns('reclaimer') && !owns('bio') && colony.resources.biomass < 120 && build('reclaimer')) return true;
   if (colony.resources.metal < 140) return false;
-  const upgrade = (next, after) => tier === next - 1 && !command.upgrade && colony.time > after
+  const upgrade = (next, ready) => tier === next - 1 && !command.upgrade && ready && colony.time > milestone(colony, `tier${next}`)
     && canAfford(colony, COMMAND_TIERS[next].cost) && !orderCommandUpgrade(colony);
-  if (upgrade(2, 600) || upgrade(3, 1500)) { colony.lastAction = `Upgrading Command to Tier ${tier + 1}`; return true; }
+  if (upgrade(2, true) || upgrade(3, owns('factory'))) { colony.lastAction = `Upgrading Command to Tier ${tier + 1}`; return true; }
   if (tier >= 2) {
     if (!owns('factory') && build('factory')) return true;
-    if (!owns('crystalTap') && build('crystalTap')) return true;
-    if (!owns('geoTap') && build('geoTap')) return true;
+    if (!standing(colony, 'crystalTap') && colony.resources.crystal < 150 && build('crystalTap')) return true;
+    if (!standing(colony, 'geoTap') && colony.resources.vent < 150 && build('geoTap')) return true;
     if (!owns('hydro') && rates.food < 0.8 && build('hydro')) return true;
     if ((owns('factory') || atWarWith(colony).length) && !owns('shipyard') && wantsFleet(colony) && !(colony.harborSearchAt > colony.time) && canAfford(colony, BUILDINGS.shipyard.cost)) {
       if (build('shipyard')) return true;
       colony.harborSearchAt = colony.time + 90;
     }
-    if (!colony.researchProject) {
-      const project = Object.entries(RESEARCH).find(([id, item]) => item.tier <= tier && !colony.research.has(id)
-        && (!item.requires || colony.research.has(item.requires)) && canAfford(colony, item.cost));
-      if (project && !orderResearch(colony, project[0])) { colony.lastAction = `Researching ${project[1].name}`; return true; }
-    }
   }
   if (tier >= 3 && !owns('foundry') && build('foundry')) return true;
+  if (tier >= 3 && !owns('synthesizer') && rates.energy > 1 && colony.resources.energy > 500 && build('synthesizer')) return true;
   const bastions = colony.buildings.filter((building) => building.type === 'bastion').length;
-  if (tier >= 3 && bastions < 1 + (colony.personality.military > 0.75 ? 1 : 0)) {
+  // A full treasury buys a second foundry and stronger walls instead of piling up.
+  const foundries = colony.buildings.filter((building) => building.type === 'foundry');
+  if (tier >= 3 && colony.resources.metal > 700 && foundries.length === 1 && foundries[0].progress === 1
+    && trainingQueue(colony, foundries[0]).length && build('foundry')) return true;
+  if (tier >= 3 && bastions < 1 + (colony.personality.military > 0.75 ? 1 : 0) + Math.min(2, Math.floor(colony.resources.metal / 900))) {
     const site = towerSite(colony);
     if (site && canAfford(colony, BUILDINGS.bastion.cost) && !orderBuilding(colony, 'bastion', site, rovers.slice(0, 2))) {
       colony.lastAction = 'Building a Defense Bastion';
@@ -2639,6 +2688,17 @@ function planDevelopment(colony, rates, rovers) {
     }
   }
   return false;
+}
+
+// Research needs no crew, so it carries on alongside construction. Fighters look into weapons first, builders into output.
+function planResearch(colony, threatened) {
+  if (colony.researchProject || commandTier(colony) < 2) return;
+  const martial = threatened || colony.personality.military > colony.personality.economy;
+  const weight = ([, item]) => (item.damage || item.armor ? martial ? 0 : 1 : martial ? 1 : 0) + item.tier;
+  const project = Object.entries(RESEARCH).filter(([id, item]) => item.tier <= commandTier(colony) && !colony.research.has(id)
+    && (!item.requires || colony.research.has(item.requires)) && canAfford(colony, item.cost)
+    && colony.resources.metal - (item.cost.metal ?? 0) >= 60).sort((a, b) => weight(a) - weight(b))[0];
+  if (project && !orderResearch(colony, project[0])) colony.lastAction = `Researching ${project[1].name}`;
 }
 
 const OUT_OF_REACH_TIME = 120;
@@ -2668,7 +2728,10 @@ function abandonBlockedOrders(colony) {
 function abandonUnreachableSites(colony) {
   const alternative = ({ type, deposit }) => colony.world.deposits.some((site) => site !== deposit && site.type === BUILDINGS[type].deposit
     && territoryOwner(colony.world, site) === colony.country && !outOfReach(colony, site));
-  for (const building of colony.buildings.filter((item) => item.progress === 0 && (!BUILDINGS[item.type].deposit || alternative(item)))) {
+  // Metal and biomass are worth waiting for; crews never stay tied to a tap they cannot get to.
+  const essential = (building) => ['mine', 'bio'].includes(building.type) && !alternative(building)
+    && !colony.buildings.some((other) => other.type === building.type && other.progress === 1 && other.deposit.amount > 0);
+  for (const building of colony.buildings.filter((item) => item.progress === 0 && !essential(item))) {
     const crew = colony.units.filter((unit) => unit.order?.kind === 'build' && unit.order.building === building);
     if (!crew.length || !crew.every((unit) => unit.route && !unit.route.reaches)) { building.stuckSince = undefined; continue; }
     building.stuckSince ??= colony.time;
@@ -2693,12 +2756,15 @@ function planIndustry(colony, rates, rovers) {
   }
   const has = (type) => colony.buildings.some((building) => building.type === type && (!building.deposit || building.deposit.amount > 0));
   const underConstruction = (type) => colony.buildings.some((building) => building.type === type && building.progress < 1);
+  const expand = (type) => has(type) && !underConstruction(type) && standing(colony, type) < extractorTarget(colony, type);
   const plans = [
     ['mine', !has('mine')],
     ['bio', !has('bio')],
     ['solar', !has('solar') || (rates.energy < 0.4 && !underConstruction('solar'))],
     ['farm', !has('farm') || (rates.food < 0.35 && !underConstruction('farm'))],
+    ['mine', expand('mine')],
     ['habitat', colony.population >= capacity(colony) - 1 && capacity(colony) < populationTarget(colony) && !underConstruction('habitat')],
+    ['bio', expand('bio')],
   ];
   // Fund a reachable, unpaid extractor before starting anything (other than food) that competes for metal.
   const funding = colony.buildings.some((building) => building.progress < 1 && BUILDINGS[building.type].deposit
@@ -2714,11 +2780,11 @@ function planIndustry(colony, rates, rovers) {
     colony.lastAction = `Building a ${BUILDINGS[type].name}`;
     return;
   }
-  if (colony.buildings.filter((building) => building.progress < 1).length < 2) planDevelopment(colony, rates, rovers);
+  if (colony.buildings.filter((building) => building.progress < 1).length < 1 + commandTier(colony)) planDevelopment(colony, rates, rovers);
 }
 
 function sendIdleRovers(colony) {
-  const stockTargets = { metal: 105, biomass: 75 };
+  const stockTargets = { metal: 260, biomass: 140 };
   const assigned = new Map();
   for (const unit of colony.units) {
     if (unit.order?.kind === 'harvest') assigned.set(unit.order.deposit, (assigned.get(unit.order.deposit) || 0) + unit.order.remaining);
@@ -2745,11 +2811,13 @@ function sendIdleRovers(colony) {
   }
 }
 
+const RELAY_REACH = MAP_WIDTH * 0.4;
+
 // One rover at a time goes out for the nearest free relay that is not inside someone else's country.
 function claimRelays(colony, rovers) {
   if (colony.time < 240 || rovers.length < 2 || colony.units.some((unit) => unit.order?.kind === 'capture')) return;
   const free = colony.world.outposts.filter((relay) => {
-    if (!relay.relay || relay.owner || outOfReach(colony, relay) || distance(relay, colony.home) > 130) return false;
+    if (!relay.relay || relay.owner || outOfReach(colony, relay) || distance(relay, colony.home) > RELAY_REACH) return false;
     const country = territoryOwner(colony.world, relay);
     return !country || country === colony.country || colony.diplomacy.canAttack(colony.country, country);
   });
@@ -2781,22 +2849,22 @@ function planRecruits(colony, rates, underThreat) {
     if (!queueUnit(colony, 'rover')) colony.lastAction = 'Training a replacement Construction Rover';
     return;
   }
-  if (colony.queue.length >= 2 || rates.metal <= 0 || rates.food <= 0) return;
-  if (colony.units.length + colony.queue.length >= colony.population - 1) return;
-  const roster = [...colony.units, ...colony.queue];
+  if (rates.metal <= 0 || rates.food <= 0) return;
+  const tier = commandTier(colony);
+  const queues = colony.buildings.map((building) => trainingQueue(colony, building) ?? []);
+  const roster = [...colony.units, ...queues.flat()];
+  if (roster.length >= colony.population - 1) return;
   const count = (type) => roster.filter((unit) => unit.type === type).length;
   // Standing armies are capped by temperament so wars are contests, not massacres of 90-unit hordes.
-  const armyCap = Math.round(6 + colony.personality.military * 12) + (underThreat ? 6 : 0);
-  const basic = (unit) => unit.type === 'infantry';
-  // Advanced units get their own slots so a colony that unlocks a factory improves its army's quality.
-  const advancedSlots = (colony.buildings.some((building) => building.type === 'factory' && building.progress === 1) ? 3 : 0)
-    + (colony.buildings.some((building) => building.type === 'foundry' && building.progress === 1) ? 3 : 0)
-    + Math.round(colony.personality.military * 3);
-  const soldier = (unit) => UNITS[unit.type].combat && !UNITS[unit.type].naval;
-  const advancedCount = roster.filter((unit) => soldier(unit) && !basic(unit)).length;
-  const army = roster.filter(soldier).length - (advancedCount < advancedSlots ? advancedSlots : advancedCount);
-  const rovers = count('rover') < Math.min(5, Math.ceil(colony.population / 4));
-  const harbor = colony.buildings.find((building) => building.type === 'shipyard' && building.progress === 1 && building.health > 0);
+  // They grow with Command, so early metal goes into mines rather than a crowd of idle Infantry.
+  const operational = (type) => colony.buildings.filter((building) => building.type === type && building.progress === 1 && building.health > 0);
+  const [factory] = operational('factory');
+  const [foundry] = operational('foundry');
+  const armyCap = Math.round((4 + colony.personality.military * 9) * (0.6 + tier * 0.4)) + (underThreat ? 6 : 0)
+    + (factory ? 4 : 0) + (foundry ? 4 : 0) + Math.min(10, Math.floor(colony.resources.metal / 350));
+  const army = roster.filter((unit) => UNITS[unit.type].combat && !UNITS[unit.type].naval).length;
+  const rovers = count('rover') < Math.min(tier === 1 ? 5 : 6, Math.ceil(colony.population / 4));
+  const [harbor] = operational('shipyard');
   const fleet = roster.filter((unit) => UNITS[unit.type].naval).length;
   if (harbor && fleet < (underThreat ? fleetCap(colony) : 2) && count('rover') >= 2) {
     const ship = fleet % 2 && canAfford(colony, UNITS.frigate.cost) ? 'frigate' : 'gunboat';
@@ -2809,22 +2877,32 @@ function planRecruits(colony, rates, underThreat) {
     : rovers ? 'rover' : count('scout') < 2 ? 'scout' : army < armyCap ? 'infantry' : null;
   if (!type) return;
   // Advanced facilities turn the same army cap into a stronger force rather than a larger one.
-  const ready = (kind) => colony.buildings.find((building) => building.type === kind && building.progress === 1 && building.health > 0);
+  const ready = (kind) => operational(kind).find((building) => trainingQueue(colony, building).length < 2);
   let trainee = type;
   let facility = colony.buildings[0];
   if (type === 'infantry') {
     const heavy = ready('foundry');
     const light = ready('factory');
     const pick = (options) => options.find((option) => canAfford(colony, UNITS[option].cost));
-    const advanced = heavy && pick(army % 4 === 3 ? ['siege', 'vanguard'] : ['vanguard'])
-      || light && pick(army % 2 ? ['sentinel', 'skirmisher'] : ['skirmisher', 'sentinel']);
+    // One siege gun for every two tanks: enough to crack towers without leaving the guns unescorted.
+    const advanced = heavy && pick(count('siege') * 2 < count('vanguard') ? ['siege', 'vanguard'] : ['vanguard'])
+      || light && pick(count('skirmisher') > count('sentinel') ? ['sentinel', 'skirmisher'] : ['skirmisher', 'sentinel']);
     if (advanced) { trainee = advanced; facility = heavy && ['vanguard', 'siege'].includes(advanced) ? heavy : light; }
+    // Facing enemy tanks, bring launchers first.
+    const tanks = atWarWith(colony).reduce((sum, rival) => sum + rival.units.filter((unit) => unit.type === 'vanguard').length, 0);
+    const launchers = light && count('sentinel') < Math.min(tanks, armyCap * 0.4) && canAfford(colony, UNITS.sentinel.cost);
+    if (launchers) { trainee = 'sentinel'; facility = light; }
+    // Weaker troops only fill part of the army once something better can be built, so there is room for it.
+    const share = launchers ? 1 : trainee === 'infantry' ? foundry ? 0.3 : factory ? 0.5 : 1 : foundry && facility !== heavy ? 0.65 : 1;
+    if (army >= armyCap * share) return;
   }
+  if (trainingQueue(colony, facility).length >= 2) return;
   if (colony.resources.metal < (UNITS[trainee].cost.metal ?? 0) + 42 || !canAfford(colony, UNITS[trainee].cost)) return;
   if (!queueUnit(colony, trainee, 1, facility)) colony.lastAction = `Training ${UNITS[trainee].name}`;
 }
 
 const MUSTER_RADIUS = 7;
+const HUNTING_REACH = 130;
 
 // Gathers a scattered army at its centre of mass; returns true while units are still regrouping.
 function musterArmy(colony, units) {
@@ -2877,7 +2955,10 @@ function planMilitary(colony) {
   for (const pair of diplomacy.wars(country)) {
     const other = colony.factions.get(pair.factions.find((id) => id !== country));
     const intruders = intrudingUnits(other, country);
-    const targets = (intruders.length ? intruders : [...other.units.filter(isMilitary), ...other.buildings])
+    // With Command down, the rovers are all that can still bring a colony back.
+    const beaten = other.buildings[0].health < maxBuildingHealth(other.buildings[0]) * 0.15;
+    const crews = beaten ? other.units.filter((unit) => unit.type === 'rover' && unit.health > 0 && !outOfReach(colony, unit)) : [];
+    const targets = (intruders.length ? intruders : crews.length ? crews : [...other.units.filter(isMilitary), ...other.buildings])
       .filter((target) => target.type !== 'wall' && target.health > 0 && !outOfReach(colony, target));
     // Only march out with a clear field advantage; otherwise hold near home where towers and Command help.
     const ours = fieldStrength(colony);
@@ -2923,11 +3004,16 @@ function planMilitary(colony) {
   }
   if (!available.length) return;
   // Clear wildlife that threatens the colony's workers and build sites.
-  const pest = colony.hostiles.filter((hostile) => hostile.health > 0 && distance(hostile, colony.home) < 45 && !outOfReach(colony, hostile))
-    .sort((a, b) => distance(a, colony.home) - distance(b, colony.home))[0];
+  // Hives and anything farther out wait until a proper force can go.
+  const ground = available.filter((unit) => !UNITS[unit.type].naval);
+  const hunting = ground.length >= 6 ? HUNTING_REACH : 45;
+  const pest = colony.hostiles.filter((hostile) => hostile.health > 0 && distance(hostile, colony.home) < (hostile.hiveId || hostile.kind === 'hive' ? hunting * 2 : hunting)
+    && (hostile.kind !== 'hive' || (ground.length >= 10 && ground.some((unit) => UNITS[unit.type].combat.shell)))
+    && (distance(hostile, colony.home) < 45 || hostile.target === country || territoryOwner(world, hostile) === country)
+    && !outOfReach(colony, hostile)).sort((a, b) => distance(a, colony.home) - distance(b, colony.home))[0];
   if (pest) {
-    const hunters = available.filter((unit) => !UNITS[unit.type].naval && !crossesTerritory(world, unit, pest,
-      (id) => id && id !== country && !diplomacy.canAttack(country, id))).slice(0, 4);
+    const hunters = ground.filter((unit) => !crossesTerritory(world, unit, pest,
+      (id) => id && id !== country && !diplomacy.canAttack(country, id))).slice(0, pest.kind === 'hive' ? 14 : 4);
     if (hunters.length && frontOpen(colony, hunters, pest)) {
       for (const unit of hunters) setUnitOrder(unit, { kind: 'attack', target: pest });
       colony.lastAction = 'Clearing hostile wildlife';
@@ -2939,20 +3025,32 @@ function planMilitary(colony) {
     .filter(({ id, score }) => score >= 37 && !outOfReach(colony, colony.factions.get(id))).sort((a, b) => b.score - a.score)[0];
   if (!candidate || combat.some((unit) => unit.order?.intentFaction === candidate.id)) return;
   const target = colony.factions.get(candidate.id);
-  const canApproach = (unit, point) => !crossesTerritory(world, unit, point, (id) => id && id !== country && id !== candidate.id);
-  for (const unit of available.filter((unit) => !UNITS[unit.type].naval && canApproach(unit, target.home)).slice(0, 3)) {
-    const gap = distance(unit, target.home);
-    if (!gap) continue;
-    const steps = Math.ceil(gap);
+  const party = ground.slice(0, 3);
+  const crossing = borderCrossing(colony, party[0], target);
+  if (!crossing) { markOutOfReach(colony, target); return; }
+  for (const unit of party) setUnitOrder(unit, { kind: 'move', ...crossing, intentFaction: candidate.id });
+  colony.lastAction = `Sending a military detachment toward ${target.name}`;
+}
+
+// Where the road to a rival first enters its land, keeping out of everybody else's.
+function borderCrossing(colony, unit, rival) {
+  const { world, country } = colony;
+  const allowed = (point) => {
+    const owner = territoryOwner(world, point);
+    return canTravelAt(world, unit.type, point) && (!owner || owner === country || owner === rival.country);
+  };
+  const { points, reaches } = world.navigation.route(unit, rival.home, unitClearance('vanguard'), 12, allowed, null, null, false);
+  if (!reaches) return null;
+  let from = unit;
+  for (const to of points) {
+    const steps = Math.max(1, Math.ceil(distance(from, to)));
     for (let step = 1; step <= steps; step++) {
-      const progress = step / steps;
-      const point = { x: unit.x + (target.home.x - unit.x) * progress, z: unit.z + (target.home.z - unit.z) * progress };
-      if (territoryOwner(world, point) !== candidate.id) continue;
-      setUnitOrder(unit, { kind: 'move', ...point, intentFaction: candidate.id });
-      colony.lastAction = `Sending a military detachment toward ${target.name}`;
-      break;
+      const point = { x: from.x + (to.x - from.x) * step / steps, z: from.z + (to.z - from.z) * step / steps };
+      if (territoryOwner(world, point) === rival.country) return point;
     }
+    from = to;
   }
+  return null;
 }
 
 // Keeps a rover on hand to patch up any structure that has taken real damage.
@@ -3026,6 +3124,7 @@ function planColony(colony) {
   planRepairs(colony);
   planDefenses(colony, builders, threatened);
   planIndustry(colony, rates, builders);
+  planResearch(colony, threatened);
   claimRelays(colony, builders.filter((unit) => unit.order?.kind !== 'build'));
   clearGroves(colony, builders);
   sendIdleRovers(colony);
@@ -3033,8 +3132,17 @@ function planColony(colony) {
   planMilitary(colony);
   for (const unit of colony.units) {
     if (unit.type === 'rover' || unit.order) continue;
-    // Scouts range steadily farther from home so AI colonies eventually meet their neighbours.
-    const radius = unit.type === 'scout' ? Math.min(MAP_MAX_X * 0.9, 22 + Math.max(0, colony.time - 90) * 0.12) : 10;
+    // Scouts range steadily farther from home, then tour the other landing zones until every rival has been met.
+    if (unit.type === 'scout' && colony.time > 270 && colony.knownFactions.size < colony.factions.size - 1) {
+      const stops = colony.world.sectors.filter((sector) => distance(sector.home, colony.home) > 1)
+        .sort((a, b) => distance(a.home, colony.home) - distance(b.home, colony.home));
+      colony.scoutStop = (colony.scoutStop ?? -1) + 1;
+      const stop = stops[colony.scoutStop % stops.length].home;
+      const angle = unit.id + colony.scoutStop;
+      const lookout = { x: stop.x + Math.cos(angle) * 11, z: stop.z + Math.sin(angle) * 11 };
+      if (canTravelAt(colony.world, unit.type, lookout)) { setUnitOrder(unit, { kind: 'move', ...lookout, patrol: true }); continue; }
+    }
+    const radius = unit.type === 'scout' ? Math.min(MAP_MAX_X * 0.9, 22 + Math.max(0, colony.time - 90) * 0.35) : 10;
     const angle = Math.floor(colony.time / (unit.type === 'scout' ? 9 : 2)) * (unit.type === 'scout' ? 0.9 : 1) + unit.id * 2.4;
     const point = { x: clamp(colony.home.x + Math.cos(angle) * radius, MAP_MIN_X, MAP_MAX_X),
       z: clamp(colony.home.z + Math.sin(angle) * radius, MAP_MIN_Z, MAP_MAX_Z) };

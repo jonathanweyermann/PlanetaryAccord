@@ -462,7 +462,7 @@ export function createPlanet(seed, biomeTypes, customFactions, water = !customFa
 
   return {
     seed, home, sectors, startingFactions, settlementHomes, landingSites, regions, deposits, outposts, ridges, wildlife,
-    sample, biomeWeights, ridgeWeight, elevation, shoreDistance, isWater, hasWater: water,
+    sample, biomeWeights, ridgeWeight, elevation, shoreDistance, isWater, hasWater: water, passes: coast?.passes ?? [],
     coastStyle: coast?.style ?? null, waterShare: coast?.waterShare ?? 0,
   };
 }

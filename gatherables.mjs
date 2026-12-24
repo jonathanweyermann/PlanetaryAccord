@@ -1,5 +1,9 @@
 import { MAP_MIN, MAP_MAX, randomFrom } from './planet.mjs';
 import { pointSegmentDistance } from './navigation.mjs';
+import { forestTrails } from './trails.mjs';
+
+const LANDING_CLEARING = 8;
+const LANDING_THICKET = 24;
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const polarPoint = (center, distance, angle) => ({
@@ -14,6 +18,7 @@ export function generateGatherables(world, forestIndex, biomeCount) {
   const starterTrails = world.sectors.flatMap(({ home }) => world.deposits
     .filter((site) => distance(home, site) <= 16 && (site.id.endsWith('iron-near') || site.id.endsWith('forest-near')))
     .map((site) => ({ home, site })));
+  const onTrail = forestTrails(world);
   const weights = new Float64Array(biomeCount);
   function add(kind, point) {
     const size = random();
@@ -29,8 +34,11 @@ export function generateGatherables(world, forestIndex, biomeCount) {
       const point = { x: x + (random() - 0.5) * 0.62, z: z + (random() - 0.5) * 0.62 };
       if (world.shoreDistance(point.x, point.z) < 1.2) continue;
       world.biomeWeights(point.x, point.z, weights);
-      if (random() >= Math.min(0.94, weights[forestIndex] * 1.08)) continue;
-      if (world.landingSites.some((home) => distance(home, point) < 8)
+      // Trees stand clear of a landing zone and thicken away from it, which leaves room for a town.
+      const landing = Math.min(...world.landingSites.map((home) => distance(home, point)));
+      const cover = Math.max(0, Math.min(1, (landing - LANDING_CLEARING) / (LANDING_THICKET - LANDING_CLEARING))) ** 1.5;
+      if (random() >= Math.min(0.94, weights[forestIndex] * 1.08) * cover) continue;
+      if (onTrail(point)
         || starterTrails.some(({ home, site }) => pointSegmentDistance(point, home, site) < 1.55)
         || clearingSites.some((site) => distance(site, point) < (site.type === 'biomass' ? 2.9 : 3.5))
         || world.ridges.some(({ a, b, radius }) => pointSegmentDistance(point, a, b) < radius + 0.8)) continue;

@@ -44,7 +44,7 @@ function segmentGapSquared(a, b, c, d) {
     pointSegmentDistanceSquared(c, a, b), pointSegmentDistanceSquared(d, a, b));
 }
 
-class MinHeap {
+export class MinHeap {
   items = [];
 
   push(item) {

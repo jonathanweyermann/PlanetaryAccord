@@ -986,18 +986,20 @@ test('a Vanguard fires a tracked shell at extended range without turning away fr
   assert.equal(game.world.shells.length, 0);
 });
 
-test('a Vanguard can hold the line against two Sentinels already in firing range', () => {
-  const game = fixture();
-  const enemy = game.factions.get('b');
-  game.units.length = 0;
-  enemy.units.length = 0;
-  const tank = addUnit(game, 'vanguard', 22, -7);
-  const guards = [-7.5, -6.5].map((z) => addUnit(enemy, 'sentinel', 25, z));
-  game.diplomacy.beginIncident(game.country, enemy.country, 'declaration');
-  game.diplomacy.proceedToWar(game.country, enemy.country);
-  tick(game, 9);
-  assert(guards.every((guard) => guard.health === 0));
-  assert(tank.health > 0 && tank.health < UNITS.vanguard.health);
+test('a Vanguard outlasts two Infantry or one Sentinel at close range, but a pair of Sentinels brings it down', () => {
+  for (const [type, places, holds] of [['infantry', [-7.5, -6.5], true], ['sentinel', [-7], true], ['sentinel', [-7.5, -6.5], false]]) {
+    const game = fixture();
+    const enemy = game.factions.get('b');
+    game.units.length = 0;
+    enemy.units.length = 0;
+    const tank = addUnit(game, 'vanguard', 22, -7);
+    const guards = places.map((z) => addUnit(enemy, type, 25, z));
+    game.diplomacy.beginIncident(game.country, enemy.country, 'declaration');
+    game.diplomacy.proceedToWar(game.country, enemy.country);
+    tick(game, 9);
+    assert.equal(guards.every((guard) => guard.health === 0), holds, `${places.length} ${type}`);
+    assert.equal(tank.health > 0, holds, `tank against ${places.length} ${type}`);
+  }
 });
 
 test('two Heavy Foundries can share training and rally orders', () => {

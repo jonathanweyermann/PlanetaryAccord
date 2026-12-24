@@ -28,6 +28,22 @@ function stockPressure(faction, resource) {
   return bound(1 - faction.resources[resource] / target, 0, 1);
 }
 
+// The longer the peace lasts, the more leaders want to settle who runs the planet. Merchants barely feel it,
+// warlords soon do. This is what turns a stalled mid-game into a decision.
+export function ambition(diplomacy, faction) {
+  const minutes = Math.max(0, diplomacy.time - diplomacy.config.settlementGrace) / 60;
+  // A treasury with nothing left to buy makes conquest look better too.
+  const idleWealth = minutes ? Math.min(8, faction.resources.metal / 1000) : 0;
+  return (Math.min(30, minutes * (0.3 + faction.personality.aggression * 1.8)) + idleWealth) * (diplomacy.config.ambition ?? 1);
+}
+
+// Right after the settling-in period leaders still hesitate to start a full war, so nobody is overrun in the opening.
+const OPENING_CAUTION = { score: 32, minutes: 8 };
+function openingCaution(diplomacy) {
+  const minutes = (diplomacy.time - diplomacy.config.settlementGrace) / 60;
+  return diplomacy.config.settlementGrace ? OPENING_CAUTION.score * bound(1 - minutes / OPENING_CAUTION.minutes, 0, 1) : 0;
+}
+
 export function intrusionScore(diplomacy, attacker, defender) {
   const faction = diplomacy.factions.get(attacker);
   const opponent = diplomacy.factions.get(defender);
@@ -41,13 +57,14 @@ export function intrusionScore(diplomacy, attacker, defender) {
   const history = pair.views.get(attacker);
   const economy = bound((stockValue(faction) - stockValue(opponent)) / 120, -4, 4);
   const conquest = faction.conquestTarget === defender ? 20 : 0;
-  if (history.agreements && opinion >= -19 && !conquest) return -Infinity;
+  // An honoured agreement holds until ambition outgrows it; the treaty itself is always respected.
+  if (history.agreements && opinion >= -19 && !conquest && ambition(diplomacy, faction) < 20) return -Infinity;
   const opportunity = diplomacy.rules.territorialValue(faction, opponent) * p.expansion;
   // A large standing army that has nothing to do makes aggressive leaders restless.
   const restless = p.aggression * bound(Math.log2((diplomacy.rules.strength(faction) + 20) / 150), 0, 2) * 12;
-  return (p.aggression - 0.5) * 32 + (p.expansion - 0.5) * 30 + restless
+  return (p.aggression - 0.5) * 32 + (p.expansion - 0.5) * 30 + restless + ambition(diplomacy, faction)
     + advantage(diplomacy, attacker, defender) * (9 + p.risk * 8) + conquest + economy + opportunity
-    - opinion * 0.35 - p.economy * p.diplomacy * 13 - history.agreements * (7 + p.trust * 11)
+    - opinion * 0.35 - p.economy * p.diplomacy * 13 - Math.min(history.agreements, 2) * (5 + p.trust * 8)
     - history.demands * 8 - (history.withdrawals ?? 0) * 7 - Math.min(history.trades ?? 0, 5) * (2 + p.trust * 3) - diplomacy.warCount(attacker) * 25;
 }
 
@@ -149,7 +166,7 @@ function resolveAggressor(diplomacy, pair, aggressor, defender) {
   const edge = advantage(diplomacy, ours, theirs);
   const strategic = edge * 23 + p.aggression * 27 + p.expansion * 16
     + (aggressor.conquestTarget === theirs ? 28 : 0) - diplomacy.opinion(ours, theirs) * 0.25
-    - diplomacy.warCount(ours) * 28 + (pair.views.get(ours).withdrawals ?? 0) * 11;
+    - diplomacy.warCount(ours) * 28 + (pair.views.get(ours).withdrawals ?? 0) * 11 + ambition(diplomacy, aggressor) - openingCaution(diplomacy);
   if (!incident.deliberate) { diplomacy.withdraw(ours, theirs); return; }
   if (incident.aggressorActed) {
     if (strategic > 63 && (incident.demand || diplomacy.time >= incident.deadline - diplomacy.config.gracePeriod * 0.25)
@@ -167,7 +184,8 @@ function resolveAggressor(diplomacy, pair, aggressor, defender) {
     }
   }
   const compensation = proportionalPayment(aggressor, defender, 0.18, 90);
-  if (edge < 0.6 || p.diplomacy >= 0.5) {
+  // Leaders bent on war do not pay their way out of it.
+  if (strategic <= 63 && (edge < 0.6 || p.diplomacy >= 0.5)) {
     if (propose(diplomacy, aggressor, defender, compensation)) return;
   }
   if (strategic <= 63 || diplomacy.proceedToWar(ours, theirs)) diplomacy.withdraw(ours, theirs);
