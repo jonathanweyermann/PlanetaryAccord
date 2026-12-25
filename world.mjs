@@ -93,10 +93,12 @@ export const RANKS = [
 ];
 const HEROIC_RANK = RANKS.length - 1;
 const GUARD_LEASH = 9;
+const AIR_LEASH = 18;
 const ALARM_LEASH = 14;
 const SCAN_INTERVAL = 0.3;
 const FIELD_REPAIR_DELAY = 8;
 const FIELD_REPAIR_RATE = 0.022;
+const AIRFIELD_SERVICE = { radius: 8, delay: 2, rate: 0.05 };
 const HISTORY_INTERVAL = 15;
 export const ACCORD_HOLD_TIME = 120;
 // Frontier Relays pay whoever holds them, so there is a reason to leave home and to fight over the middle of the map.
@@ -105,7 +107,7 @@ const RELAY_RAID = { radius: 6, time: 8 };
 const OPTICS_TYPES = new Set(['scout', 'pathfinder', 'drone', 'relay']);
 
 export const BUILDINGS = {
-  command: { name: 'Colonial Command Center', trains: ['rover', 'scout', 'infantry'], combat: { damage: 10, range: 10, cooldown: 1 } },
+  command: { name: 'Colonial Command Center', trains: ['rover', 'scout', 'infantry'], combat: { damage: 10, range: 10, cooldown: 1, air: true } },
   mine: { name: 'Mine', tier: 1, key: '1', shortcut: 'm', cost: { metal: 45, biomass: 15 }, time: 27, deposit: 'metal', produces: 'metal', output: 1.28, description: 'Extracts metal from deposits.' },
   solar: { name: 'Solar Array', tier: 1, key: '2', shortcut: 's', cost: { metal: 30, biomass: 10 }, time: 19, produces: 'energy', output: 1.65, description: 'Generates energy. Desert sites yield more.' },
   habitat: { name: 'Habitat', tier: 1, key: '3', shortcut: 'h', cost: { metal: 35, biomass: 30 }, time: 32, produces: 'energy', output: -0.12, description: 'Houses 5 additional colonists.' },
@@ -116,20 +118,24 @@ export const BUILDINGS = {
   factory: { name: 'Combat Factory', tier: 2, shortcut: 'c', cost: { metal: 90, biomass: 45 }, time: 36, health: 160, trainingSpeed: 1.25, trains: ['infantry', 'skirmisher', 'sentinel', 'pathfinder'], description: 'Trains Infantry, Skirmishers, Sentinels, and Pathfinders.' },
   relay: { name: 'Survey Relay', tier: 2, shortcut: 'r', cost: { metal: 60, energy: 40 }, time: 24, vision: 26, description: 'Reveals terrain and contacts across a wide area.' },
   hydro: { name: 'Hydroponics', tier: 2, shortcut: 'g', cost: { metal: 85, biomass: 50 }, time: 33, produces: 'food', output: 1.7, description: 'Produces more food than a Farm.' },
-  tower: { name: 'Defense Tower', tier: 2, shortcut: 'w', cost: { metal: 65, energy: 35 }, time: 27, health: 145, vision: 7, combat: { damage: 12, range: 11, cooldown: 0.95 }, description: 'Automatically fires at nearby hostiles.' },
+  tower: { name: 'Defense Tower', tier: 2, shortcut: 'w', cost: { metal: 65, energy: 35 }, time: 27, health: 145, vision: 7, combat: { damage: 12, range: 11, cooldown: 0.95 }, description: 'Automatically fires at nearby hostiles on land and water. Cannot hit aircraft.' },
   crystalTap: { name: 'Crystal Extractor', tier: 2, shortcut: 'x', cost: { metal: 75, energy: 45 }, time: 31, deposit: 'crystal', produces: 'crystal', output: 1.15, description: 'Place on a crystal formation to extract crystal.' },
   geoTap: { name: 'Geothermal Tap', tier: 2, shortcut: 'v', cost: { metal: 70, biomass: 35 }, time: 30, deposit: 'vent', produces: 'vent', output: 1.35, description: 'Place on a geothermal vent to collect geothermal charge.' },
   reclaimer: { name: 'Resource Reclaimer', tier: 2, shortcut: 'p', cost: { food: 30, energy: 65 }, time: 32, health: 150,
     description: 'Turns biomass into metal or surplus food into biomass. Both recipes consume energy.',
     conversion: { metal: { inputs: { biomass: 72, energy: 48 }, output: 36 },
       biomass: { inputs: { food: 78, energy: 36 }, output: 36 } } },
-  foundry: { name: 'Heavy Foundry', tier: 3, shortcut: 'd', cost: { metal: 155, biomass: 70, crystal: 35 }, time: 48, health: 210, trains: ['vanguard', 'siege', 'drone'], description: 'Trains Vanguards, Siege Crawlers, and Survey Drones.' },
+  foundry: { name: 'Heavy Foundry', tier: 3, shortcut: 'd', cost: { metal: 155, biomass: 70, crystal: 35 }, time: 48, health: 210, trains: ['vanguard', 'siege'], description: 'Trains Vanguards and Siege Crawlers.' },
+  airfield: { name: 'Airfield', tier: 2, shortcut: 'i', cost: { metal: 100, biomass: 40, energy: 60 }, time: 38, health: 190, vision: 12,
+    trains: ['drone', 'interceptor', 'gunship', 'bomber'], description: 'Launches Survey Drones, Interceptors, Gunships, and Strike Bombers. Damaged aircraft that wait beside it are repaired.' },
+  flak: { name: 'Flak Turret', tier: 2, shortcut: 'k', cost: { metal: 55, energy: 30 }, time: 22, health: 135, vision: 10,
+    combat: { damage: 16, range: 14, cooldown: 0.5, splash: 1.6, air: 'only' }, description: 'Shoots down aircraft at long range. Cannot fire at anything on the ground.' },
   shipyard: { name: 'Shipyard', tier: 2, shortcut: 'j', cost: { metal: 105, biomass: 45, energy: 40 }, time: 38, health: 245, vision: 11,
     trains: ['cutter', 'transport', 'gunboat', 'frigate'], description: 'Rovers build this floating yard in open water within your territory. Launches Cutters, Transports, Gunboats, and Frigates.' },
   citadel: { name: 'Frontier Citadel', tier: 3, shortcut: 'q', cost: { metal: 1800, biomass: 720, energy: 450, crystal: 240, vent: 160 }, time: 230, health: 4200, vision: 43,
     description: 'Grades its own 56 × 48 site, including ridges and forests. Can build in any territory. Existing buildings are kept or moved clear of the walls. Infantry can use the wall walk.' },
   fusion: { name: 'Fusion Plant', tier: 3, shortcut: 'e', cost: { metal: 140, biomass: 70, vent: 45 }, time: 44, produces: 'energy', output: 4.2, description: 'Generates large amounts of energy. Volcanic sites yield more.' },
-  bastion: { name: 'Defense Bastion', tier: 3, shortcut: 't', cost: { metal: 125, crystal: 20, vent: 20 }, time: 38, health: 240, vision: 9, combat: { damage: 19, range: 14, cooldown: 0.8 }, description: 'Automatically engages nearby hostiles.' },
+  bastion: { name: 'Defense Bastion', tier: 3, shortcut: 't', cost: { metal: 125, crystal: 20, vent: 20 }, time: 38, health: 240, vision: 9, combat: { damage: 19, range: 14, cooldown: 0.8 }, description: 'Automatically engages nearby hostiles on land and water. Cannot hit aircraft.' },
   uplink: { name: 'Orbital Uplink', tier: 3, shortcut: 'u', cost: { metal: 165, biomass: 60, crystal: 35, vent: 35 }, time: 46, health: 185, vision: 12, description: 'Launches a Survey Satellite for permanent vision over a chosen area.' },
   synthesizer: { name: 'Matter Synthesizer', tier: 3, shortcut: 'y', cost: { energy: 100, crystal: 35, vent: 25 }, time: 45, health: 185,
     description: 'Uses large amounts of energy to synthesize metal or biomass without a deposit.',
@@ -143,13 +149,14 @@ export const UNITS = {
   scout: { name: 'Scout', label: 'Scout', speed: 5.2, vision: 10, health: 65, time: 19, cost: { metal: 28, energy: 16 },
     role: 'Fast early reconnaissance for finding resources and routes.' },
   infantry: { name: 'Infantry', label: 'Infantry', speed: 3.6, vision: 6, health: 85, time: 16, cost: { metal: 18, food: 12 },
-    role: 'Low-cost defenders and rover escorts.', combat: { damage: 11, range: 3.7, cooldown: 0.85 } },
+    role: 'Low-cost defenders and rover escorts. Their rifles can also reach aircraft, but do little damage to them.',
+    combat: { damage: 11, range: 3.7, cooldown: 0.85, air: true, versus: { air: 0.6 } } },
   skirmisher: { name: 'Skirmisher', label: 'Skirmisher', model: 'rover', scale: 1.15, speed: 4.4, vision: 9, health: 140, time: 21, cost: { metal: 42, energy: 22 },
     role: 'Fast gun vehicle. Runs down Infantry and Siege Crawlers; avoid Vanguards.',
     combat: { damage: 15, range: 5.6, cooldown: 0.75, shell: 0.24, versus: { infantry: 1.5, siege: 1.7 } } },
   sentinel: { name: 'Sentinel', label: 'Sentinel', model: 'infantry', scale: 1.3, speed: 3.0, vision: 8, health: 175, time: 22, cost: { metal: 38, food: 24 },
-    role: 'Armored infantry with armor-piercing launchers. The answer to Vanguards; keep them clear of Siege Crawlers.',
-    combat: { damage: 18, range: 4.4, cooldown: 0.95, versus: { vanguard: 1.95 } } },
+    role: 'Armored infantry with guided launchers. The answer to Vanguards and aircraft; keep them clear of Siege Crawlers.',
+    combat: { damage: 18, range: 4.4, cooldown: 0.95, air: true, versus: { vanguard: 1.95, air: 1.4 } } },
   pathfinder: { name: 'Pathfinder', label: 'Pathfinder', model: 'scout', scale: 1.2, speed: 6.4, vision: 14, health: 95, time: 20, cost: { metal: 34, energy: 30 },
     role: 'Faster scout with a wider view for screening an advance.' },
   vanguard: { name: 'Vanguard', label: 'Vanguard', model: 'rover', scale: 1.55, speed: 3.0, vision: 11, health: 340, time: 32, cost: { metal: 88, energy: 42 },
@@ -158,15 +165,25 @@ export const UNITS = {
   siege: { name: 'Siege Crawler', label: 'Siege Crawler', model: 'rover', scale: 1.7, speed: 2.25, vision: 12, health: 225, time: 34, cost: { metal: 95, energy: 58 },
     role: 'Long-range siege gun that breaks structures and massed foot troops. Needs an escort against vehicles.',
     combat: { damage: 64, range: 10.5, cooldown: 2, shell: 0.45, splash: 1.7, siege: true, versus: { units: 0.6 } } },
-  drone: { name: 'Survey Drone', label: 'Survey Drone', model: 'scout', scale: 0.95, speed: 8, vision: 19, health: 70, time: 24, cost: { metal: 54, energy: 48 },
-    role: 'Fast, light scout with the widest vision of any mobile unit.' },
+  // Aircraft fly over terrain, water and walls. They are fragile: only weapons marked `air` reach them, but those bring them down fast.
+  drone: { name: 'Survey Drone', label: 'Survey Drone', air: true, radius: 0.5, speed: 8, vision: 19, health: 60, time: 20, cost: { metal: 44, energy: 40 },
+    role: 'Unarmed flying scout with the widest vision of any mobile unit.' },
+  interceptor: { name: 'Interceptor', label: 'Interceptor', air: true, strafe: 7, turnRate: 2.7, radius: 0.72, speed: 9.5, vision: 13, health: 75, time: 21, cost: { metal: 48, energy: 42 },
+    role: 'Fast fighter that clears the sky of other aircraft. Cannot attack anything on the ground.',
+    combat: { damage: 20, range: 5.6, cooldown: 0.42, air: 'only' } },
+  gunship: { name: 'Gunship', label: 'Gunship', air: true, radius: 0.8, speed: 5.6, vision: 10, health: 125, time: 27, cost: { metal: 76, energy: 58 },
+    role: 'Hovers over workers, siege guns, and stray troops that cannot shoot back. Weak against armor and structures.',
+    combat: { damage: 13, range: 4.2, cooldown: 0.5, versus: { vanguard: 0.6, frigate: 0.6 } } },
+  bomber: { name: 'Strike Bomber', label: 'Bomber', air: true, strafe: 13, turnRate: 1.9, radius: 0.95, speed: 6.4, vision: 9, health: 95, time: 33, cost: { metal: 92, energy: 70, crystal: 15 },
+    role: 'Wrecks undefended structures and ships in bombing runs. Flak and Interceptors make short work of it.',
+    combat: { damage: 72, range: 1.7, cooldown: 3.8, shell: 0.42, splash: 1.8, siege: true, versus: { units: 0.65, frigate: 1, transport: 1, gunboat: 0.8, command: 0.6 } } },
   cutter: { name: 'Survey Cutter', label: 'Cutter', naval: true, radius: 0.69, speed: 5.8, vision: 16, health: 105,
     time: 20, cost: { metal: 44, energy: 27 }, role: 'Fast reconnaissance boat for charting coastlines and screening the fleet.' },
   transport: { name: 'Troop Transport', label: 'Transport', naval: true, radius: 1.2, speed: 4, vision: 11, health: 290, hold: 12,
     time: 28, cost: { metal: 74, energy: 40 }, role: 'Unarmed landing ship that carries ground units across water. Everyone aboard is lost if it sinks.' },
   gunboat: { name: 'Patrol Gunboat', label: 'Gunboat', naval: true, radius: 1.0, speed: 4.5, vision: 11, health: 205,
-    time: 27, cost: { metal: 68, energy: 38 }, role: 'Escorts rovers and intercepts enemies in coastal waters.',
-    combat: { damage: 24, range: 7.4, cooldown: 0.95, shell: 0.29 } },
+    time: 27, cost: { metal: 68, energy: 38 }, role: 'Escorts rovers, intercepts enemies in coastal waters, and covers the fleet against aircraft.',
+    combat: { damage: 24, range: 7.4, cooldown: 0.95, shell: 0.29, air: true, versus: { air: 0.7 } } },
   frigate: { name: 'Bombardment Frigate', label: 'Frigate', naval: true, radius: 1.36, speed: 3.25, vision: 13, health: 345,
     time: 38, cost: { metal: 117, energy: 60, crystal: 25 }, role: 'Engages ships and coastal structures at long range.',
     combat: { damage: 54, range: 11.2, cooldown: 1.65, shell: 0.4, splash: 1.5, siege: true } },
@@ -287,7 +304,7 @@ export function createGame(seed, options = {}) {
 
 // Room each ground unit takes up in a transport's hold: foot soldiers and scouts one berth, vehicles more.
 const BERTHS = { rover: 2, skirmisher: 2, vanguard: 3, siege: 3 };
-export const berths = (type) => UNITS[type].naval ? Infinity : BERTHS[type] ?? 1;
+export const berths = (type) => UNITS[type].naval || UNITS[type].air ? Infinity : BERTHS[type] ?? 1;
 export const freeBerths = (ship) => (UNITS[ship.type].hold ?? 0) - (ship.cargo ?? []).reduce((sum, unit) => sum + berths(unit.type), 0);
 // Units riding in transports are off the map, but they still belong to the colony.
 export const carriedUnits = (state) => state.units.flatMap((unit) => unit.cargo ?? []);
@@ -531,7 +548,7 @@ function constructionDeposits(state, resource) {
 }
 
 const buildingRadii = { command: 3.05, factory: 2.05, foundry: 2.1, tower: 1.15, bastion: 1.6, mine: 1.3,
-  farm: 1.6, solar: 1.65, hydro: 1.7, uplink: 1.7, reclaimer: 1.55, synthesizer: 1.65, shipyard: 3.1 };
+  farm: 1.6, solar: 1.65, hydro: 1.7, uplink: 1.7, reclaimer: 1.55, synthesizer: 1.65, shipyard: 3.1, airfield: 2.7, flak: 1.15 };
 const wallRadius = 0.46;
 const siteClearance = 0.06;
 // Buildings must sit at least a rover's width apart, so a gap that looks open can always be driven through.
@@ -544,7 +561,7 @@ export function isBlueprint(building) {
 }
 
 export function unitClearance(type) {
-  if (UNITS[type].naval) return UNITS[type].radius;
+  if (UNITS[type].radius) return UNITS[type].radius;
   if (type === 'rover') return 0.38;
   const chassis = UNITS[type].model ?? type;
   return (chassis === 'rover' ? 0.59 : chassis === 'scout' ? 0.49 : 0.32) * (UNITS[type].scale ?? 1);
@@ -552,7 +569,7 @@ export function unitClearance(type) {
 
 export function canTravelAt(world, type, point) {
   const unit = UNITS[type];
-  return Boolean(unit?.swimSpeed) || world.isWater(point.x, point.z) === Boolean(unit?.naval);
+  return Boolean(unit?.swimSpeed || unit?.air) || world.isWater(point.x, point.z) === Boolean(unit?.naval);
 }
 
 export function unitHitRadius(type) {
@@ -564,7 +581,7 @@ function nearbyUnits(state, point, range, mover) {
   for (const faction of state.factions.values()) {
     for (const unit of faction.units) {
       if (unit !== mover && unit.health > 0 && Math.abs(unit.x - point.x) <= range && Math.abs(unit.z - point.z) <= range
-        && onCitadelWall(unit) === onCitadelWall(mover)) units.push(unit);
+        && isAir(unit) === isAir(mover) && onCitadelWall(unit) === onCitadelWall(mover)) units.push(unit);
     }
   }
   return units;
@@ -1225,15 +1242,20 @@ export const isMilitary = (entity) => Boolean(UNITS[entity.type]?.combat);
 
 const isNaval = (entity) => Boolean(UNITS[entity.type]?.naval);
 const isWarship = (entity) => isNaval(entity) && isMilitary(entity);
+export const isAir = (entity) => Boolean(UNITS[entity?.type]?.air);
+// Everything that walks or drives, as opposed to ships and aircraft.
+const isGround = (entity) => !isNaval(entity) && !isAir(entity);
+// Weapons marked 'only' fire at aircraft alone; those without the mark cannot reach them at all.
+export const canHit = (weapon, target) => isAir(target) ? Boolean(weapon.air) : weapon.air !== 'only';
 
 function intrudingUnits(state, other) {
   return state.units.filter((unit) => unit.health > 0 && isMilitary(unit) && territoryOwner(state.world, unit) === other
     && !inPassage(state, unit, unit.order, other));
 }
 
-// Warships may sail through foreign waters on their way somewhere else. Stopping there, or heading for that country, is an intrusion.
+// Warships and aircraft may pass through a foreign country on their way somewhere else. Stopping there, or heading for it, is an intrusion.
 function inPassage(state, unit, order, owner) {
-  if (!isNaval(unit) || !order || order.kind === 'hold' || order.intentFaction === owner || state.diplomacy.canAttack(state.country, owner)) return false;
+  if (isGround(unit) || !order || order.kind === 'hold' || order.intentFaction === owner || state.diplomacy.canAttack(state.country, owner)) return false;
   return [orderDestination(order), order.loop].every((end) => !end || (Number.isFinite(end.x) && territoryOwner(state.world, end) !== owner));
 }
 
@@ -1260,7 +1282,7 @@ function combinedStrength(units) {
 }
 
 // Ships cannot hold ground and tanks cannot hold the sea, so AI commanders weigh the two separately.
-const landStrength = (state) => combinedStrength([...state.units, ...carriedUnits(state)].filter((unit) => !isNaval(unit)));
+const landStrength = (state) => combinedStrength([...state.units, ...carriedUnits(state)].filter(isGround));
 const seaStrength = (state) => combinedStrength(state.units.filter(isNaval));
 
 function territorialValue(state, other) {
@@ -1346,6 +1368,8 @@ function protectedBorder(state, other) {
 
 function trackMilitaryTerritory(state, unit, order) {
   const owner = territoryOwner(state.world, unit);
+  // A closed border does not reach the sky, as long as the aircraft only crosses it.
+  if (isAir(unit) && owner && owner !== state.country && inPassage(state, unit, order, owner)) return;
   if (owner && owner !== state.country && protectedBorder(state, owner) && !['withdraw', 'board'].includes(order?.kind)) {
     unit.territory = owner;
     retreatUnit(state, unit, owner);
@@ -1366,7 +1390,84 @@ function advanceUnit(state, unit, target, dt, range, reachCheck, order = unit.or
     const moved = advanceCitadelInfantry(state, unit, target, dt, range, order);
     if (moved !== null) return moved;
   }
+  if (isAir(unit)) return flyUnit(state, unit, target, dt, range, order);
   return advanceGroundUnit(state, unit, target, dt, range, reachCheck, order);
+}
+
+// Moves an aircraft straight toward a point and reports whether it got there.
+function glide(unit, point, travel) {
+  const gap = distance(unit, point);
+  if (gap > 0.01) unit.heading = Math.atan2(point.x - unit.x, point.z - unit.z);
+  const step = Math.min(1, travel / Math.max(gap, 1e-6));
+  unit.x += (point.x - unit.x) * step;
+  unit.z += (point.z - unit.z) * step;
+  return gap <= travel + 1e-6;
+}
+
+const turnBetween = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+// Fast aircraft cannot turn on the spot: they fly along their heading and curve toward the point. Returns how far off the nose it still is.
+function bank(unit, point, speed, dt) {
+  const off = turnBetween(unit.heading, Math.atan2(point.x - unit.x, point.z - unit.z));
+  const limit = UNITS[unit.type].turnRate * dt;
+  unit.heading += clamp(off, -limit, limit);
+  unit.x = clamp(unit.x + Math.sin(unit.heading) * speed * dt, MAP_MIN_X, MAP_MAX_X - 0.01);
+  unit.z = clamp(unit.z + Math.cos(unit.heading) * speed * dt, MAP_MIN_Z, MAP_MAX_Z - 0.01);
+  return Math.abs(off);
+}
+
+function flyUnit(state, unit, target, dt, range, order) {
+  const travel = Math.min(UNITS[unit.type].speed, order?.pace ?? Infinity) * dt;
+  unit.route = null;
+  unit.pass = null;
+  const gap = distance(unit, target);
+  // Close to the destination everything can hover into place.
+  if (UNITS[unit.type].turnRate && gap > range + 8) bank(unit, target, travel / dt, dt);
+  else if (gap > range + 0.0001) glide(unit, target, Math.min(travel, gap - range));
+  if (isMilitary(unit)) trackMilitaryTerritory(state, unit, order);
+  return distance(unit, target) <= range + 0.0001;
+}
+
+// Gunships hover within range. Fighters and bombers cannot stop: they sweep over the target and come around again.
+function flyAttack(state, unit, aim, dt, order) {
+  const { strafe, combat } = UNITS[unit.type];
+  const gap = distance(unit, aim);
+  // A strike group keeps together until it is over the target.
+  const speed = gap > 25 ? Math.min(UNITS[unit.type].speed, order?.pace ?? Infinity) : UNITS[unit.type].speed;
+  if (!strafe) {
+    if (gap > combat.range * 0.9) glide(unit, aim, speed * dt);
+    else unit.heading = Math.atan2(aim.x - unit.x, aim.z - unit.z);
+  } else if (unit.pass) {
+    bank(unit, unit.pass, speed, dt);
+    if (distance(unit, unit.pass) < 1.8 || state.time > unit.pass.until) unit.pass = null;
+  } else {
+    const off = bank(unit, aim, speed, dt);
+    if (distance(unit, aim) < 0.7 || gap < strafe * 0.6 && off > 1.2) {
+      const away = unit.heading + (unit.id % 2 ? 0.45 : -0.45);
+      unit.pass = { x: clamp(unit.x + Math.sin(away) * strafe, MAP_MIN_X, MAP_MAX_X - 0.01),
+        z: clamp(unit.z + Math.cos(away) * strafe, MAP_MIN_Z, MAP_MAX_Z - 0.01), until: state.time + strafe / speed * 1.5 };
+    }
+  }
+  trackMilitaryTerritory(state, unit, order);
+}
+
+// Hovering aircraft drift apart instead of stacking up on one spot.
+function spreadAircraft(state, dt) {
+  for (const unit of state.units) if (unit.pass && !unit.order && !unit.engaged) unit.pass = null;
+  const hovering = state.units.filter((unit) => isAir(unit) && unit.health > 0 && !unit.pass && (!unit.order || unit.engaged || ['attack', 'hold'].includes(unit.order.kind))
+    && !(UNITS[unit.type].strafe && (unit.engaged || unit.order?.kind === 'attack')));
+  for (const [index, unit] of hovering.entries()) {
+    for (const other of hovering.slice(index + 1)) {
+      const gap = distance(unit, other);
+      const spacing = (UNITS[unit.type].radius + UNITS[other.type].radius) * 1.4;
+      if (gap >= spacing) continue;
+      const angle = gap > 0.01 ? Math.atan2(other.x - unit.x, other.z - unit.z) : unit.id * 2.4;
+      const push = Math.min(dt * 1.4, (spacing - gap) / 2);
+      for (const [plane, side] of [[unit, -1], [other, 1]]) {
+        plane.x = clamp(plane.x + Math.sin(angle) * push * side, MAP_MIN_X, MAP_MAX_X - 0.01);
+        plane.z = clamp(plane.z + Math.cos(angle) * push * side, MAP_MIN_Z, MAP_MAX_Z - 0.01);
+      }
+    }
+  }
 }
 
 function onCitadelWall(unit) {
@@ -1687,8 +1788,10 @@ function gradeCitadelSite(state, building) {
 
 export function orderFactionAttack(state, units, target, append = false) {
   const enemy = state.factions.get(target?.factionId);
-  const attackers = units.filter((unit) => unit.factionId === state.country && unit.health > 0 && isMilitary(unit));
-  if (!attackers.length) return { error: 'Select a military unit to attack.' };
+  const armed = units.filter((unit) => unit.factionId === state.country && unit.health > 0 && isMilitary(unit));
+  if (!armed.length) return { error: 'Select a military unit to attack.' };
+  const attackers = armed.filter((unit) => canHit(UNITS[unit.type].combat, target));
+  if (!attackers.length) return { error: isAir(target) ? 'These units cannot hit aircraft.' : 'Interceptors can only attack aircraft.' };
   if (!enemy || enemy === state || target.health <= 0 || (!enemy.units.includes(target) && !enemy.buildings.includes(target))) {
     return { error: 'Choose a foreign unit or structure.' };
   }
@@ -1837,7 +1940,7 @@ const widest = (units) => units.reduce((best, unit) => unitClearance(unit.type) 
 // Sends ground units to a transport, which sails to the nearest beach to pick them up.
 export function orderBoard(state, units, ship, append = false) {
   if (!UNITS[ship?.type]?.hold || ship.health <= 0 || !state.units.includes(ship)) return { error: 'Choose a Troop Transport to board.' };
-  const troops = units.filter((unit) => unit.health > 0 && !UNITS[unit.type].naval && state.units.includes(unit))
+  const troops = units.filter((unit) => unit.health > 0 && isGround(unit) && state.units.includes(unit))
     .sort((a, b) => distance(a, ship) - distance(b, ship));
   if (!troops.length) return { error: 'Only ground units can board a transport.' };
   const boarding = (unit) => [unit.order, ...unit.queuedOrders].some((order) => order?.kind === 'board' && order.target === ship);
@@ -1984,11 +2087,12 @@ function progressOrder(state, unit, order, dt) {
     }
     case 'attack': {
       const weapon = UNITS[unit.type].combat;
-      if (!weapon || !mayEngage(state, order.target)) return true;
+      if (!weapon || !mayEngage(state, order.target) || !canHit(weapon, order.target)) return true;
       // Rival troops deal with whoever stands in their way instead of marching past them under fire.
-      if (state.controller === 'ai' && order.target.factionId && engageNearby(state, unit, dt, order, null)) return false;
+      if (state.controller === 'ai' && order.target.factionId && !order.strike && engageNearby(state, unit, dt, order, null)) return false;
       const aim = weaponTarget(unit, order.target);
-      if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, order.target, aim)) {
+      if (isAir(unit)) flyAttack(state, unit, aim, dt, order);
+      else if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, order.target, aim)) {
         advanceUnit(state, unit, aim, dt, weapon.range - 0.04, (point) => state.world.navigation.clearShot(point, order.target, aim));
       }
       return false;
@@ -2152,11 +2256,12 @@ function engageNearby(state, unit, dt, order, leash) {
   const weapon = UNITS[unit.type].combat;
   if (!weapon) return false;
   const post = leash?.post;
-  const allowed = (target) => mayEngage(state, target) && mayPursue(state, target)
+  const allowed = (target) => mayEngage(state, target) && canHit(weapon, target) && mayPursue(state, target)
     && (!post || distance(post, target) <= leash.reach + weapon.range);
   if (!(unit.scanAt > state.time)) {
     unit.scanAt = state.time + SCAN_INTERVAL + (unit.id % 5) * 0.02;
-    const reach = weapon.range + 4;
+    // Aircraft go after anything they can see; troops only what is close.
+    const reach = Math.max(weapon.range + 4, isAir(unit) ? UNITS[unit.type].vision : 0);
     const nearby = [...enemyTargets(state), ...state.hostiles].filter((target) => target.health > 0
       && distance(unit, weaponTarget(unit, target)) < reach && allowed(target));
     unit.engaged = nearby.length ? nearby.reduce((best, target) =>
@@ -2166,7 +2271,8 @@ function engageNearby(state, unit, dt, order, leash) {
   const target = unit.engaged;
   if (!target || !allowed(target)) { unit.engaged = null; return false; }
   const aim = weaponTarget(unit, target);
-  if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, target, aim)) {
+  if (isAir(unit)) flyAttack(state, unit, aim, dt, order);
+  else if (distance(unit, aim) > weapon.range - 0.04 || !canFireAt(state, unit, target, aim)) {
     if (post && distance(post, unit) > leash.reach) { unit.engaged = null; return false; }
     advanceUnit(state, unit, aim, dt, weapon.range - 0.04, (point) => state.world.navigation.clearShot(point, target, aim), order);
     // An unreachable target must not pin the unit in place.
@@ -2178,7 +2284,7 @@ function engageNearby(state, unit, dt, order, leash) {
 // Idle troops defend their ground: they close with intruders, then walk back to where they were posted.
 function standGuard(state, unit, dt) {
   const post = unit.post;
-  const reach = unit.alarm && state.time - unit.alarm.time < 5 ? ALARM_LEASH : GUARD_LEASH;
+  const reach = isAir(unit) ? AIR_LEASH : unit.alarm && state.time - unit.alarm.time < 5 ? ALARM_LEASH : GUARD_LEASH;
   const guarding = { kind: 'guard' };
   if (unit.wallPosition) return;
   if (engageNearby(state, unit, dt, guarding, { post: post ?? unit, reach })) {
@@ -2221,7 +2327,7 @@ export function formationSlots(units, point) {
   const across = { x: -forward.z, z: forward.x };
   const side = (unit) => (unit.x - centre.x) * across.x + (unit.z - centre.z) * across.z;
   const rank = (unit) => FORMATION_RANK[unit.type] ?? 3;
-  const spacing = Math.max(0.92, ...units.map((unit) => unitHitRadius(unit.type) * 2 + 0.13));
+  const spacing = Math.max(0.92, ...units.map((unit) => isAir(unit) ? UNITS[unit.type].radius * 2.4 : unitHitRadius(unit.type) * 2 + 0.13));
   const width = Math.min(units.length, Math.max(3, Math.ceil(Math.sqrt(units.length * 2))));
   const ordered = [...units].sort((a, b) => rank(a) - rank(b) || side(a) - side(b));
   const depth = Math.ceil(units.length / width);
@@ -2254,6 +2360,7 @@ function progressOrders(state, dt) {
     else if (progressOrder(state, unit, order, dt) && unit.order === order) finishUnitOrder(unit);
   }
   for (const unit of assistants) progressRoverAssist(state, unit, unit.order, dt);
+  spreadAircraft(state, dt);
   if (state.units.some((unit) => unit.aboard)) state.units = state.units.filter((unit) => !unit.aboard);
 }
 
@@ -2302,10 +2409,12 @@ const COMMAND_DOWN_INTERVAL = 45;
 function absorbCitadelFire(state, attacker, target, aim, weapon) {
   const { world } = state;
   let closest;
+  // Bombs fall from above, so an aircraft over the Citadel still has its shield in the way.
+  const origin = isAir(attacker) ? { x: aim.x - Math.sin(attacker.heading) * 90, z: aim.z - Math.cos(attacker.heading) * 90 } : attacker;
   for (const building of world.citadels) {
     const shield = building.shield;
     if (!shield?.powered || shield.health <= 0 || building.health <= 0 || building.factionId === attacker.factionId) continue;
-    const entry = citadelShieldEntry(attacker, aim, building.citadel);
+    const entry = citadelShieldEntry(origin, aim, building.citadel);
     if (entry && (!closest || entry.fraction < closest.entry.fraction)) closest = { building, shield, entry };
   }
   if (!closest) return null;
@@ -2358,11 +2467,12 @@ export function unitArmor(state, unit) {
   return isMilitary(unit) ? RANKS[unit.rank ?? 0].armor * (1 - researchBonus(state, 'armor')) : 1;
 }
 
-// Some weapons are made for certain targets. Structures and wildlife always take the plain damage.
+// Some weapons are made for certain targets. Wildlife and most structures take the plain damage.
 export function matchup(attacker, target) {
   const versus = (UNITS[attacker.type] ?? BUILDINGS[attacker.type])?.combat?.versus;
-  if (!versus || !UNITS[target.type]) return 1;
-  return versus[target.type] ?? versus.units ?? 1;
+  if (!versus) return 1;
+  if (!UNITS[target.type]) return versus[target.type] ?? 1;
+  return versus[target.type] ?? (isAir(target) ? versus.air : null) ?? versus.units ?? 1;
 }
 
 function creditKill(state, attacker, target) {
@@ -2384,7 +2494,7 @@ function creditKill(state, attacker, target) {
 // Heavy shells also catch everything hostile standing close to the impact.
 function applySplash(state, attacker, target, hit, weapon, candidates) {
   for (const other of candidates) {
-    if (other === target || other.health <= 0 || other.progress !== undefined || distance(other, hit) > weapon.splash) continue;
+    if (other === target || other.health <= 0 || other.progress !== undefined || !canHit(weapon, other) || distance(other, hit) > weapon.splash) continue;
     applyCombatDamage(state, attacker, other, unitDamage(state, attacker) * matchup(attacker, other) * 0.45);
     if (other.health <= 0) { creditKill(state, attacker, other); reportCombatLoss(state, other); }
   }
@@ -2392,11 +2502,13 @@ function applySplash(state, attacker, target, hit, weapon, candidates) {
 
 function selfRepair(state, dt) {
   const nanofabric = state.research.has('fieldRepair');
+  const airfields = state.buildings.filter((building) => building.type === 'airfield' && building.progress === 1 && building.health > 0);
   for (const unit of state.units) {
     const maximum = UNITS[unit.type].health;
-    if (unit.health <= 0 || unit.health >= maximum || !(nanofabric || unit.rank === HEROIC_RANK)) continue;
-    if (state.time - Math.max(unit.hurtAt ?? -Infinity, unit.fired ?? -Infinity) < FIELD_REPAIR_DELAY) continue;
-    unit.health = Math.min(maximum, unit.health + maximum * FIELD_REPAIR_RATE * dt);
+    const serviced = isAir(unit) && airfields.some((airfield) => distance(airfield, unit) < AIRFIELD_SERVICE.radius);
+    if (unit.health <= 0 || unit.health >= maximum || !(nanofabric || serviced || unit.rank === HEROIC_RANK)) continue;
+    if (state.time - Math.max(unit.hurtAt ?? -Infinity, unit.fired ?? -Infinity) < (serviced ? AIRFIELD_SERVICE.delay : FIELD_REPAIR_DELAY)) continue;
+    unit.health = Math.min(maximum, unit.health + maximum * (serviced ? AIRFIELD_SERVICE.rate : FIELD_REPAIR_RATE) * dt);
   }
 }
 
@@ -2441,10 +2553,16 @@ function weaponTarget(source, target) {
 function combatPosition(entity, point = entity) {
   const position = { x: point.x, z: point.z };
   if (entity.wallPosition) position.wallPosition = { ...entity.wallPosition };
+  if (isAir(entity)) position.air = true;
   return position;
 }
 
 function canFireAt(state, source, target, aim = weaponTarget(source, target)) {
+  // Fixed guns of a fighter only fire ahead; everything else in the air has a free line of fire.
+  if (UNITS[source.type]?.turnRate && !UNITS[source.type].combat.shell) {
+    return Math.abs(turnBetween(source.heading, Math.atan2(aim.x - source.x, aim.z - source.z))) < 1.1;
+  }
+  if (isAir(source) || isAir(target)) return true;
   const raised = onCitadelWall(source) ?? onCitadelWall(target) ?? (['tower', 'bastion'].includes(source.type)
     ? citadelAt(state.world, source) : null);
   return state.world.navigation.clearShot(source, target, aim, raised);
@@ -2461,14 +2579,14 @@ function progressCombat(state, dt, shots) {
     defender.cooldown = (defender.cooldown ?? 0) - dt;
     if (defender.cooldown > 0) continue;
     const orderedTarget = defender.order?.kind === 'attack' ? defender.order.target : null;
-    const inRange = (enemy) => enemy.health > 0 && !state.world.defeatedFactions.has(enemy.factionId)
+    const inRange = (enemy) => enemy.health > 0 && canHit(weapon, enemy) && !state.world.defeatedFactions.has(enemy.factionId)
       && distance(defender, weaponTarget(defender, enemy)) < weapon.range && canFireAt(state, defender, enemy);
     let target = mayEngage(state, orderedTarget) && inRange(orderedTarget) ? orderedTarget : null;
     if (!target) {
       let best = Infinity;
       for (const enemy of candidates) {
         // A quick distance check first: line-of-fire tests are far more expensive.
-        if (enemy.health <= 0 || !enemy.citadel && distanceSquared(defender, enemy) >= weapon.range ** 2) continue;
+        if (enemy.health <= 0 || !canHit(weapon, enemy) || !enemy.citadel && distanceSquared(defender, enemy) >= weapon.range ** 2) continue;
         const score = targetPriority(state, defender, weapon, enemy);
         if (score < best && inRange(enemy)) { best = score; target = enemy; }
       }
@@ -2489,7 +2607,7 @@ function progressCombat(state, dt, shots) {
       state.world.shells.push({ type: defender.type, factionId: defender.factionId, aim,
         from: combatPosition(defender), to: hit,
         fired: state.time, duration: weapon.shell });
-    } else defender.heading = aim;
+    } else if (!UNITS[defender.type]?.turnRate) defender.heading = aim;
     defender.cooldown = weapon.cooldown;
     defender.fired = state.time;
     defender.shotTarget = hit;
@@ -2506,7 +2624,7 @@ function progressCombat(state, dt, shots) {
 function progressWildlife(state, dt) {
   const { world } = state;
   const targets = [...state.factions.values()].filter((colony) => !colony.defeat)
-    .flatMap((colony) => [...colony.units, ...colony.buildings.filter((building) => building.type !== 'command' && building.type !== 'wall')]);
+    .flatMap((colony) => [...colony.units.filter((unit) => !isAir(unit)), ...colony.buildings.filter((building) => building.type !== 'command' && building.type !== 'wall')]);
   // Hive spawns leave remains when they die; drop the dead ones so the list does not grow all game.
   for (let index = state.hostiles.length - 1; index >= 0; index--) {
     if (state.hostiles[index].hiveId && state.hostiles[index].health <= 0) state.hostiles.splice(index, 1);
@@ -2556,6 +2674,7 @@ export const ALIENS = Object.freeze({
   guardLeash: 16,
 });
 const HIVE_RADIUS = 2.1;
+const HIVE_SPIT = { range: 9, damage: 22, cooldown: 1.2 };
 const CREATURES = {
   reptile: { health: 155, speed: 3.4, damage: 15 },
   ancient: { health: 245, speed: 2.45, damage: 24 },
@@ -2580,6 +2699,7 @@ function spawnCreature(state, hive, kind, extra = {}) {
 
 function advanceHive(state, hive) {
   const { time } = state;
+  spitAtAircraft(state, hive);
   const guards = state.hostiles.filter((creature) => creature.hiveId === hive.id && creature.health > 0 && !creature.raid);
   hive.nextGuard ??= time;
   if (guards.length < ALIENS.guards[hive.role] && time >= hive.nextGuard) {
@@ -2605,8 +2725,26 @@ function advanceHive(state, hive) {
   log(colony, `Alien raid ${hive.wave}: ${size} creatures are moving on the colony from the ${compass(colony.home, hive)}.`);
 }
 
+// Creatures cannot reach aircraft, but a hive spits acid at any that come close.
+function spitAtAircraft(state, hive) {
+  if (state.time < (hive.nextSpit ?? 0)) return;
+  let prey = null;
+  for (const colony of state.factions.values()) {
+    if (colony.defeat) continue;
+    for (const unit of colony.units) {
+      if (unit.health > 0 && isAir(unit) && distance(unit, hive) < Math.min(HIVE_SPIT.range, prey ? distance(prey, hive) : Infinity)) prey = unit;
+    }
+  }
+  if (!prey) return;
+  Object.assign(hive, { nextSpit: state.time + HIVE_SPIT.cooldown, fired: state.time, shotTarget: combatPosition(prey) });
+  applyCombatDamage(state, hive, prey, HIVE_SPIT.damage);
+  if (prey.health > 0) return;
+  prey.health = 0;
+  log(state.factions.get(prey.factionId), `${UNITS[prey.type].name} brought down by hive acid.`);
+}
+
 function raidTargets(colony) {
-  return [...colony.units, ...colony.buildings.filter((building) => building.type !== 'wall')]
+  return [...colony.units.filter((unit) => !isAir(unit)), ...colony.buildings.filter((building) => building.type !== 'wall')]
     .filter((item) => item.health > 0 && (item.progress === undefined || item.progress > 0));
 }
 
@@ -2762,8 +2900,8 @@ function advanceTraining(state, facility, dt) {
   training.remaining = Math.max(0, training.remaining - dt);
   if (training.remaining > 1e-8) return;
   const radius = unitHitRadius(training.type);
-  let point;
-  for (const candidate of launchPoints(state, facility, training.type)) {
+  let point = UNITS[training.type].air ? { x: facility.x, z: facility.z } : null;
+  if (!point) for (const candidate of launchPoints(state, facility, training.type)) {
     if (!unitInPath(nearbyUnits(state, candidate, radius + 2), candidate, candidate, radius)) {
       point = candidate;
       break;
@@ -2912,6 +3050,12 @@ const fleetCap = (colony) => 3 + Math.round(colony.personality.military * 4);
 const rivalFleet = (colony) => Math.max(0, ...[...colony.knownFactions].map((id) => colony.factions.get(id))
   .filter((rival) => rival && !rival.defeat).map((rival) => rival.units.filter(isWarship).length));
 
+// Aggressive colonies take to the air early, everyone else once Command is fully grown or a neighbour does it first.
+const wantsWing = (colony) => colony.personality.aggression > 0.6 || commandTier(colony) >= 3 || rivalWing(colony) > 0;
+const wingCap = (colony) => 3 + Math.round(colony.personality.military * 5);
+const rivalWing = (colony) => Math.max(0, ...[...colony.knownFactions].map((id) => colony.factions.get(id))
+  .filter((rival) => rival && !rival.defeat).map((rival) => rival.units.filter((unit) => isAir(unit) && isMilitary(unit)).length));
+
 // Spends surplus on progression: upgrades, advanced production, extractors and research.
 function planDevelopment(colony, rates, rovers) {
   const command = colony.buildings[0];
@@ -2953,6 +3097,7 @@ function planDevelopment(colony, rates, rovers) {
       colony.harborSearchAt = colony.time + 90;
     }
   }
+  if (tier >= 2 && owns('factory') && !owns('airfield') && wantsWing(colony) && build('airfield')) return true;
   if (tier >= 3 && !owns('foundry') && build('foundry')) return true;
   if (tier >= 3 && !owns('synthesizer') && rates.energy > 1 && colony.resources.energy > 500 && build('synthesizer')) return true;
   const bastions = colony.buildings.filter((building) => building.type === 'bastion').length;
@@ -3149,7 +3294,7 @@ function planRecruits(colony, rates, underThreat) {
   const [foundry] = operational('foundry');
   const armyCap = Math.round((4 + colony.personality.military * 9) * (0.6 + tier * 0.4)) + (underThreat ? 6 : 0)
     + (factory ? 4 : 0) + (foundry ? 4 : 0) + Math.min(10, Math.floor(colony.resources.metal / 350));
-  const army = roster.filter((unit) => UNITS[unit.type].combat && !UNITS[unit.type].naval).length;
+  const army = roster.filter((unit) => UNITS[unit.type].combat && isGround(unit)).length;
   const rovers = count('rover') < Math.min(tier === 1 ? 5 : 6, Math.ceil(colony.population / 4));
   const [harbor] = operational('shipyard');
   const fleet = roster.filter((unit) => UNITS[unit.type].combat && UNITS[unit.type].naval).length;
@@ -3168,6 +3313,18 @@ function planRecruits(colony, rates, underThreat) {
       return;
     }
   }
+  const [airfield] = operational('airfield');
+  const wing = roster.filter((unit) => isAir(unit) && UNITS[unit.type].combat).length;
+  const threatAloft = rivalWing(colony);
+  const planes = underThreat ? wingCap(colony) : Math.min(wingCap(colony), Math.max(3, threatAloft));
+  if (airfield && wing < planes && count('rover') >= 2 && army >= Math.min(8, 4 + wing) && trainingQueue(colony, airfield).length < 2) {
+    // Enough fighters to meet the rival's aircraft, and strike planes with the rest.
+    const plane = count('interceptor') < Math.max(1, Math.ceil(threatAloft * 0.5)) ? 'interceptor' : count('gunship') <= count('bomber') ? 'gunship' : 'bomber';
+    if (canAfford(colony, UNITS[plane].cost) && !queueUnit(colony, plane, 1, airfield)) {
+      colony.lastAction = `Launching ${plane === 'interceptor' ? 'an' : 'a'} ${UNITS[plane].name}`;
+      return;
+    }
+  }
   const type = (underThreat || (colony.personality.military > 0.75 && count('infantry') < 3)) && army < armyCap ? 'infantry'
     : rovers ? 'rover' : count('scout') < 2 ? 'scout' : army < armyCap ? 'infantry' : null;
   if (!type) return;
@@ -3183,9 +3340,9 @@ function planRecruits(colony, rates, underThreat) {
     const advanced = heavy && pick(count('siege') * 2 < count('vanguard') ? ['siege', 'vanguard'] : ['vanguard'])
       || light && pick(count('skirmisher') > count('sentinel') ? ['sentinel', 'skirmisher'] : ['skirmisher', 'sentinel']);
     if (advanced) { trainee = advanced; facility = heavy && ['vanguard', 'siege'].includes(advanced) ? heavy : light; }
-    // Facing enemy tanks, bring launchers first.
+    // Facing enemy tanks or aircraft, bring launchers first.
     const tanks = atWarWith(colony).reduce((sum, rival) => sum + rival.units.filter((unit) => unit.type === 'vanguard').length, 0);
-    const launchers = light && count('sentinel') < Math.min(tanks, armyCap * 0.4) && canAfford(colony, UNITS.sentinel.cost);
+    const launchers = light && count('sentinel') < Math.min(Math.max(tanks, threatAloft * 0.7), armyCap * 0.4) && canAfford(colony, UNITS.sentinel.cost);
     if (launchers) { trainee = 'sentinel'; facility = light; }
     // Weaker troops only fill part of the army once something better can be built, so there is room for it.
     const share = launchers ? 1 : trainee === 'infantry' ? foundry ? 0.3 : factory ? 0.5 : 1 : foundry && facility !== heavy ? 0.65 : 1;
@@ -3243,17 +3400,17 @@ function withinGunRangeOfWater(world, target, range) {
 
 function planMilitary(colony) {
   const { diplomacy, country, world } = colony;
-  const combat = colony.units.filter((unit) => isMilitary(unit) && !isNaval(unit));
+  const combat = colony.units.filter((unit) => isMilitary(unit) && isGround(unit));
   // Colonies that can patch units in the field rotate the wounded out instead of losing them.
   const wounded = (unit, share) => colony.research.has('fieldRepair') && unit.health < UNITS[unit.type].health * share;
   const available = combat.filter((unit) => !unit.landed && (!unit.order || unit.order.patrol) && !wounded(unit, 0.7));
   for (const pair of diplomacy.wars(country)) {
     const other = colony.factions.get(pair.factions.find((id) => id !== country));
-    const intruders = intrudingUnits(other, country).filter((unit) => !isNaval(unit));
+    const intruders = intrudingUnits(other, country).filter(isGround);
     // With Command down, the rovers are all that can still bring a colony back.
     const beaten = other.buildings[0].health < maxBuildingHealth(other.buildings[0]) * 0.15;
     const crews = beaten ? other.units.filter((unit) => unit.type === 'rover' && unit.health > 0 && !outOfReach(colony, unit)) : [];
-    const targets = (intruders.length ? intruders : crews.length ? crews : [...other.units.filter((unit) => isMilitary(unit) && !isNaval(unit)), ...other.buildings])
+    const targets = (intruders.length ? intruders : crews.length ? crews : [...other.units.filter((unit) => isMilitary(unit) && isGround(unit)), ...other.buildings])
       .filter((target) => target.type !== 'wall' && target.health > 0 && !outOfReach(colony, target));
     // Only march out with a clear field advantage; otherwise hold near home where towers and Command help.
     const ours = landStrength(colony);
@@ -3378,10 +3535,10 @@ function planLandings(colony) {
   const strength = landStrength(colony);
   const rival = wars.filter((other) => !other.defeat && strength > landStrength(other) * (1.2 - colony.personality.aggression * 0.4)
     && seaStrength(other) <= seaStrength(colony) * (0.7 + colony.personality.aggression * 0.4) + 20
-    && !intrudingUnits(other, country).some((unit) => !isNaval(unit))).sort((a, b) => distance(a.home, colony.home) - distance(b.home, colony.home))[0];
+    && !intrudingUnits(other, country).some(isGround)).sort((a, b) => distance(a.home, colony.home) - distance(b.home, colony.home))[0];
   if (!rival) return;
   // Part of the army goes by sea; the rest keeps the front at home or attacks overland.
-  const reserve = colony.units.filter((unit) => isMilitary(unit) && !UNITS[unit.type].naval && !unit.landed
+  const reserve = colony.units.filter((unit) => isMilitary(unit) && isGround(unit) && !unit.landed
     && (!unit.order || unit.order.patrol || unit.order.muster) && unit.health > UNITS[unit.type].health * 0.7 && territoryOwner(world, unit) === country);
   if (reserve.length < LANDING_PARTY + 2) return;
   colony.landingAt = colony.time + 120;
@@ -3459,7 +3616,7 @@ function planNavy(colony) {
   const idle = () => fit.filter((ship) => !ship.order || ship.order.patrol);
 
   const enemies = wars.flatMap((rival) => rival.units.filter((unit) => unit.health > 0 && !outOfGunRange(colony, unit)));
-  const raiders = enemies.filter((unit) => (isNaval(unit) || isMilitary(unit)) && territoryOwner(world, unit) === country
+  const raiders = enemies.filter((unit) => !isAir(unit) && (isNaval(unit) || isMilitary(unit)) && territoryOwner(world, unit) === country
     && withinGunRangeOfWater(world, unit, UNITS.gunboat.combat.range));
   for (const ship of fit) {
     if (ship.order && !ship.order.patrol && !(ship.order.campaign && distance(ship, ship.order.target) > 60)) continue;
@@ -3533,6 +3690,100 @@ function planNavy(colony) {
     const owner = territoryOwner(world, ship);
     return !ship.order && distance(ship, harbor) > 24 && !(owner && owner !== country && diplomacy.between(country, owner)?.incident);
   }));
+}
+
+const STRIKE_REACH = 420;
+const airborneGuns = (rival) => [...rival.buildings.filter((building) => building.progress === 1), ...rival.units]
+  .filter((entity) => entity.health > 0 && (UNITS[entity.type] ?? BUILDINGS[entity.type]).combat?.air);
+// How many hit points per second aircraft would face over a spot.
+function flakOver(guns, spot) {
+  return guns.reduce((sum, gun) => {
+    const weapon = (UNITS[gun.type] ?? BUILDINGS[gun.type]).combat;
+    return distance(gun, spot) < weapon.range + (UNITS[gun.type] ? 5 : 2) ? sum + weapon.damage * (weapon.versus?.air ?? 1) / weapon.cooldown : sum;
+  }, 0);
+}
+
+// Commands the aircraft: fighters meet intruders, and strike planes hit whatever the enemy left without air defense.
+function planAir(colony) {
+  const wing = colony.units.filter((unit) => isAir(unit) && isMilitary(unit) && unit.health > 0);
+  if (!wing.length) return;
+  const { country, world } = colony;
+  const airfield = colony.buildings.find((building) => building.type === 'airfield' && building.progress === 1 && building.health > 0);
+  const base = airfield ?? colony.buildings[0];
+  const wars = atWarWith(colony).filter((rival) => !rival.defeat);
+  const share = (unit) => unit.health / UNITS[unit.type].health;
+  const land = (units, text) => {
+    for (const unit of units) {
+      const angle = unit.id * 2.4;
+      setUnitOrder(unit, { kind: 'move', patrol: true, x: clamp(base.x + Math.cos(angle) * 4.5, MAP_MIN_X, MAP_MAX_X - 1), z: clamp(base.z + Math.sin(angle) * 4.5, MAP_MIN_Z, MAP_MAX_Z - 1) });
+      if (text) colony.lastAction = text;
+    }
+  };
+  const busy = (unit) => ['attack', 'attackMove'].includes(unit.order?.kind);
+  if (airfield) land(wing.filter((unit) => busy(unit) && share(unit) < 0.45), 'Bringing damaged aircraft home');
+  const idle = (unit) => (!unit.order || unit.order.patrol) && (!airfield || share(unit) > 0.8);
+  const fighters = wing.filter((unit) => unit.type === 'interceptor');
+  const strikers = wing.filter((unit) => unit.type !== 'interceptor');
+
+  const hostile = wars.flatMap((rival) => rival.units.filter((unit) => isAir(unit) && unit.health > 0));
+  const intruders = hostile.filter((unit) => territoryOwner(world, unit) === country);
+  for (const fighter of fighters.filter((unit) => idle(unit) && intruders.length)) {
+    const target = intruders.reduce((best, unit) => distance(unit, fighter) < distance(best, fighter) ? unit : best);
+    setUnitOrder(fighter, { kind: 'attack', target });
+    colony.lastAction = 'Scrambling Interceptors';
+  }
+
+  const guns = wars.flatMap(airborneGuns);
+  const striking = strikers.filter((unit) => unit.order?.strike);
+  if (striking.length) {
+    // Turn away from defenses that were moved in or missed.
+    const { target } = striking[0].order;
+    if (flakOver(guns, target) > strikeTolerance(colony, striking)) {
+      land([...striking, ...fighters.filter((unit) => unit.order?.escortStrike)], 'Calling off an air strike');
+      colony.strikeAt = colony.time + 45;
+    }
+    return;
+  }
+  const ready = strikers.filter(idle);
+  const aloft = ready.length > 0 && ready.some((unit) => distance(unit, base) > 25);
+  if (wars.length && ready.length >= (aloft ? 2 : 3) && !(colony.strikeAt > colony.time)) {
+    const target = strikeObjective(colony, ready, wars, guns, aloft ? 50 : STRIKE_REACH);
+    if (target) {
+      const pace = Math.min(...ready.map((unit) => UNITS[unit.type].speed));
+      for (const unit of ready) setUnitOrder(unit, { kind: 'attack', target, strike: true, pace });
+      for (const unit of fighters.filter(idle)) setUnitOrder(unit, { kind: 'attackMove', x: target.x, z: target.z, pace, escortStrike: true });
+      colony.lastAction = `Launching an air strike on ${colony.factions.get(target.factionId).name}`;
+      return;
+    }
+    colony.strikeAt = colony.time + 20;
+  }
+  land(wing.filter((unit) => !unit.order && distance(unit, base) > 14));
+}
+
+const strikeTolerance = (colony, planes) => planes.reduce((sum, unit) => sum + unit.health, 0) * (0.05 + colony.personality.risk * 0.07);
+
+// The most valuable enemy target that is not covered by enough guns to stop the strike.
+function strikeObjective(colony, planes, wars, guns, reach) {
+  const [lead] = planes;
+  const bombers = planes.filter((unit) => unit.type === 'bomber').length;
+  const limit = strikeTolerance(colony, planes);
+  let best = null;
+  let bestScore = -Infinity;
+  for (const rival of wars) {
+    for (const target of [...rival.buildings, ...rival.units]) {
+      if (target.health <= 0 || isAir(target) || target.type === 'wall' || target.citadel || !mayPursue(colony, target) || distance(lead, target) > reach) continue;
+      const structure = target.progress !== undefined;
+      // Gunships barely scratch structures, so without bombers they hunt units.
+      if (structure && !bombers || (target.type === 'command' && target.health < 1)) continue;
+      const worth = structure ? target.type === 'command' ? 1 : BUILDINGS[target.type].deposit ? 3 : BUILDINGS[target.type].trains ? 2.4 : BUILDINGS[target.type].combat ? 1.2 : 2
+        : target.cargo?.length ? 4.5 : target.type === 'siege' ? 3.2 : target.type === 'rover' ? 2.6 : isMilitary(target) ? 1.4 : 1;
+      const danger = flakOver(guns, target);
+      if (danger > limit) continue;
+      const score = worth * (structure ? 0.6 + bombers / planes.length : 1.4 - bombers / planes.length) - danger / limit * 2 - distance(lead, target) / 220;
+      if (score > bestScore) { best = target; bestScore = score; }
+    }
+  }
+  return best;
 }
 
 function reachableBySea(colony, ship, target, range = UNITS[ship.type].combat.range) {
@@ -3639,11 +3890,35 @@ function towerSite(colony) {
   return null;
 }
 
+// Covers the largest unprotected cluster of buildings with flak once a neighbour has combat aircraft.
+function buildFlak(colony, rovers) {
+  const threat = rivalWing(colony);
+  const guns = colony.buildings.filter((building) => building.type === 'flak');
+  if (!threat || guns.length >= Math.min(4, 1 + Math.ceil(threat / 3)) || guns.some((gun) => gun.progress < 1) || !canAfford(colony, BUILDINGS.flak.cost)) return false;
+  const reach = BUILDINGS.flak.combat.range - 2;
+  const exposed = colony.buildings.filter((building) => building.health > 0 && building.type !== 'wall' && !guns.some((gun) => distance(gun, building) < reach));
+  const cover = (centre) => exposed.filter((building) => distance(building, centre) < reach).length;
+  const spots = exposed.filter((building) => !(outOfReach(colony, building))).sort((a, b) => cover(b) - cover(a)).slice(0, 3);
+  for (const centre of spots) {
+    for (let step = 0; step < 24; step++) {
+      const angle = step * Math.PI / 6;
+      const radius = buildingFootprint(centre).radius + (step < 12 ? 2.6 : 5);
+      const site = buildingSite(colony, 'flak', { x: centre.x + Math.cos(angle) * radius, z: centre.z + Math.sin(angle) * radius });
+      if (site.error || colony.blockedSites?.some((blocked) => distance(blocked, site) < 3)) continue;
+      if (orderBuilding(colony, 'flak', site, rovers.slice(0, 2))) return false;
+      colony.lastAction = 'Building a Flak Turret';
+      return true;
+    }
+  }
+  return false;
+}
+
 // Threatened or mature colonies upgrade Command and ring it with Defense Towers.
 function planDefenses(colony, rovers, threatened) {
   const command = colony.buildings[0];
   const tier = command.tier ?? 1;
   const mature = colony.time > 900;
+  if (tier >= 2 && rovers.length && buildFlak(colony, rovers)) return;
   if (!threatened && !mature) return;
   if (tier < 2 && !command.upgrade && canAfford(colony, COMMAND_TIERS[2].cost)) {
     if (!orderCommandUpgrade(colony)) colony.lastAction = 'Upgrading Command to Tier II';
@@ -3671,6 +3946,7 @@ function planColony(colony) {
       }
     }
     planNavy(colony);
+    planAir(colony);
     planMilitary(colony);
     return;
   }
@@ -3689,9 +3965,10 @@ function planColony(colony) {
   planRecruits(colony, rates, threatened);
   planLandings(colony);
   planNavy(colony);
+  planAir(colony);
   planMilitary(colony);
   for (const unit of colony.units) {
-    if (unit.type === 'rover' || unit.order || unit.landed || isNaval(unit)) continue;
+    if (unit.type === 'rover' || unit.order || unit.landed || !isGround(unit)) continue;
     // Scouts range steadily farther from home, then tour the other landing zones until every rival has been met.
     if (unit.type === 'scout' && colony.time > 270 && colony.knownFactions.size < colony.factions.size - 1) {
       const stops = colony.world.sectors.filter((sector) => distance(sector.home, colony.home) > 1)
@@ -3753,7 +4030,7 @@ function contestRelays(state, dt) {
   for (const relay of state.world.outposts) {
     const owner = relay.owner && state.factions.get(relay.owner);
     if (!owner) continue;
-    const present = (colony) => colony.units.some((unit) => unit.health > 0 && isMilitary(unit) && distance(unit, relay) < RELAY_RAID.radius);
+    const present = (colony) => colony.units.some((unit) => unit.health > 0 && isMilitary(unit) && !isAir(unit) && distance(unit, relay) < RELAY_RAID.radius);
     const raider = atWarWith(owner).find(present);
     if (!raider || present(owner)) { relay.raid = Math.max(0, (relay.raid ?? 0) - dt); continue; }
     if (!relay.raid) log(owner, `${relay.name} is under attack by ${raider.name}.`);

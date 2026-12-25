@@ -1,7 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import {
   BUILDINGS, CITADEL_SHIELD, COMMAND_TIERS, ORBITAL_SURVEY, RESOURCES, UNITS, UNIT_REMAINS_LIFETIME, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
-  FOG_WIDTH, FOG_DEPTH, WALL_LENGTH, buildingFootprint, distance, highlightedMines, inSight, isBlueprint, maxBuildingHealth, orbitalVision, randomFrom, unitClearance, unitHitRadius, unitTask,
+  FOG_WIDTH, FOG_DEPTH, WALL_LENGTH, buildingFootprint, distance, highlightedMines, inSight, isAir, isBlueprint, maxBuildingHealth, orbitalVision, randomFrom, unitClearance, unitHitRadius, unitTask,
 } from './world.mjs';
 import { WATER_LEVEL } from './planet.mjs';
 import { STANCE } from './diplomacy.mjs';
@@ -15,6 +15,9 @@ import { CITADEL_DEPTH, CITADEL_FLOOR, CITADEL_GRADING_MARGIN, CITADEL_RAMP_END,
   citadelSurface, citadelWalkOutline, nearestCitadelEdge } from './citadel.mjs';
 
 const SCENERY_CHUNK_SIZE = 60;
+// Drawn height of aircraft over the ground, and how long a shot-down one takes to fall.
+const FLIGHT_ALTITUDE = 3.6;
+const CRASH_SECONDS = 0.95;
 const TERRAIN_CELL_SIZE = 0.9;
 const PINES_URL = new URL('./assets/models/pines.json', import.meta.url).href;
 const TERRAIN_TEXTURES = {
@@ -1225,8 +1228,14 @@ export class WorldView {
     return point;
   }
 
+  // Height at which an aircraft (or a shot at one) is drawn.
+  flightAt(point) {
+    const model = point.id === undefined ? null : this.entityModels.get(this.modelKey(point));
+    return model?.altitude === undefined ? this.surfaceAt(point) + FLIGHT_ALTITUDE : model.root.position.y + model.altitude;
+  }
+
   screenAt(point, height = 0.12) {
-    const vector = new THREE.Vector3(point.x, this.surfaceAt(point) + height, point.z).project(this.camera);
+    const vector = new THREE.Vector3(point.x, (isAir(point) ? this.flightAt(point) : this.surfaceAt(point)) + height, point.z).project(this.camera);
     return { x: (vector.x + 1) * this.canvas.clientWidth / 2, y: (1 - vector.y) * this.canvas.clientHeight / 2, depth: vector.z };
   }
 
@@ -1264,12 +1273,13 @@ export class WorldView {
     return null;
   }
 
-  // Clicks anywhere on a Shipyard's deck count, including the water between its two hulls.
-  shipyardAt(clientX, clientY, candidates) {
-    const yards = candidates.filter((entity) => entity.type === 'shipyard');
-    if (!yards.length) return null;
-    const hull = this.entityAtModel(clientX, clientY, yards);
+  // Clicks anywhere on an Airfield or a Shipyard's deck count, including the water between the Shipyard's two hulls.
+  wideSiteAt(clientX, clientY, candidates) {
+    const sites = candidates.filter((entity) => entity.type === 'shipyard' || entity.type === 'airfield');
+    if (!sites.length) return null;
+    const hull = this.entityAtModel(clientX, clientY, sites);
     if (hull) return hull;
+    const yards = sites.filter((entity) => entity.type === 'shipyard');
     this.setPointerRay(clientX, clientY);
     const { origin, direction } = this.ray.ray;
     const reach = (WATER_LEVEL - origin.y) / direction.y;
@@ -1403,6 +1413,7 @@ export class WorldView {
       let model = this.remainsModels.get(record);
       if (visible && !model) {
         model = castShadows(fallenUnitModel(record.type));
+        model.userData.falling = isAir(record) && state.time < record.expiresAt - UNIT_REMAINS_LIFETIME + 0.6;
         if (state.time < record.expiresAt - UNIT_REMAINS_LIFETIME + 0.6) this.unitDestroyed(record);
         const radius = UNITS[record.type] ? Math.max(0.47, unitHitRadius(record.type) * 1.8) : 0.98;
         const shadow = contactShadow(radius);
@@ -1414,7 +1425,26 @@ export class WorldView {
         this.remainsModels.set(record, model);
       }
       if (model) model.visible = visible;
+      if (model?.userData.falling) this.dropWreck(state, record, model);
     }
+  }
+
+  // A shot-down aircraft tumbles out of the sky, trailing smoke, and bursts where it hits.
+  dropWreck(state, record, model) {
+    const ground = this.surfaceAt(record);
+    const fall = Math.min(1, (state.time - record.expiresAt + UNIT_REMAINS_LIFETIME) / CRASH_SECONDS);
+    model.position.y = ground + FLIGHT_ALTITUDE * (1 - fall * fall);
+    model.rotation.set((1 - fall) * 0.7, record.heading + fall * 2.4, (1 - fall) * 0.9);
+    if (model.visible && !(state.time < model.userData.nextPuff)) {
+      model.userData.nextPuff = state.time + 0.05;
+      this.fx.smoke(record.x, model.position.y + 0.2, record.z, 0.8, true);
+    }
+    if (fall < 1) return;
+    model.userData.falling = false;
+    if (!model.visible) return;
+    const wet = this.world.isWater(record.x, record.z);
+    this.fx.explosion(record.x, ground + 0.2, record.z, 0.75, !wet);
+    if (!wet) this.fx.dirt(record.x, ground, record.z, 0.9);
   }
 
   drawBlueprints(state, selection) {
@@ -1486,6 +1516,7 @@ export class WorldView {
     const highlightedMineIds = new Set(mines.map((mine) => mine.id));
     const place = (entity, modelKind, neighbor = false, ringColor = '#9bedd9') => {
       const naval = UNITS[entity.type]?.naval;
+      const air = isAir(entity);
       const afloat = (naval || entity.type === 'rover') && world.isWater(entity.x, entity.z);
       const modelId = this.modelKey(entity);
       alive.add(modelId);
@@ -1512,6 +1543,7 @@ export class WorldView {
         foot.position.y = 0.052;
         root.add(foot, ring, visual);
         if (entity.type === 'shipyard') foot.visible = false;
+        if (entity.type === 'airfield') foot.scale.multiplyScalar(1.7);
         const wake = naval || entity.type === 'rover' ? waterWake(naval ? unitClearance(entity.type) : 0.54) : null;
         if (wake) { wake.visible = false; root.add(wake); }
         if (entity.citadel) {
@@ -1533,6 +1565,12 @@ export class WorldView {
         const roof = new THREE.Box3().setFromObject(visual).max.y;
         root.position.set(entity.x, this.surfaceAt(entity) + 0.018, entity.z);
         model = { root, visual, ring, foot, wake, workEffect, roof, podium, fired: entity.fired, progress: entity.progress };
+        if (air) {
+          visual.rotation.order = 'YXZ';
+          model.hull = roof;
+          // Aircraft seen on the pad for the first time have just been built, and climb from there.
+          model.climb = state.factions.get(entity.factionId)?.buildings.some((site) => site.type === 'airfield' && distance(site, entity) < 1.5) ? 0 : 1;
+        }
         if (modelKind === 'building' && !neighbor && entity.type !== 'command') {
           model.label = this.makeLabel(entity, BUILDINGS[entity.type].name, 'Your structure', 'structure', 0, true);
           model.label.element.dataset.type = entity.type;
@@ -1558,6 +1596,7 @@ export class WorldView {
         model.visual.position.y = afloat ? (naval ? 0.026 : -0.15) + Math.sin(state.time * 2.2 + entity.id) * 0.034 : 0;
         model.visual.rotation.z = afloat ? Math.sin(state.time * 1.7 + entity.id) * 0.026 : 0;
       }
+      if (air) this.poseAircraft(model, entity, moved, state.time);
       const gear = model.visual.userData.gear;
       if (gear && !afloat && moved < 2) this.rollRunningGear(model, gear, moved, entity);
       if (terrainChanged || at.x !== shownX || at.z !== shownZ || model.surfaces !== this.citadelSurfaces) {
@@ -1571,8 +1610,8 @@ export class WorldView {
         model.ring.material.color.set(ringColor);
         model.ringColor = ringColor;
       }
-      model.ring.scale.setScalar(entity.type === 'command' ? 3.15 : entity.type === 'shipyard' ? 3.5 : modelKind === 'building' ? 1.65
-        : entity.kind === 'hive' ? 3.2 : naval ? unitClearance(entity.type) * 1.75 : 1);
+      model.ring.scale.setScalar(entity.type === 'command' ? 3.15 : entity.type === 'shipyard' ? 3.5 : entity.type === 'airfield' ? 4 : modelKind === 'building' ? 1.65
+        : entity.kind === 'hive' ? 3.2 : naval || air ? unitClearance(entity.type) * 1.75 : 1);
       if (!entity.wall) {
         const heading = entity.heading || 0;
         model.visual.rotation.y = mobile && model.posed ? turnToward(model.visual.rotation.y, heading, 1 - Math.exp(-this.frameSeconds * 11)) : heading;
@@ -1695,28 +1734,29 @@ export class WorldView {
       if (shell.factionId !== state.country && !inSight(shell.from, sight)) continue;
       const { from, to, type, duration, aim } = shell;
       const scale = UNITS[type].scale ?? 1;
-      const muzzle = Math.min(distance(from, to) * 0.6, (type === 'siege' ? 1.08 : 0.72) * scale);
+      const bomb = from.air;
+      const muzzle = bomb ? 0 : Math.min(distance(from, to) * 0.6, (type === 'siege' ? 1.08 : 0.72) * scale);
       const startX = from.x + Math.sin(aim) * muzzle;
       const startZ = from.z + Math.cos(aim) * muzzle;
-      const startY = this.surfaceAt(from) + 0.79 * scale;
-      const endY = to.height ?? this.surfaceAt(to) + 0.48;
+      const startY = bomb ? this.flightAt(from) - 0.1 : this.surfaceAt(from) + 0.79 * scale;
+      const endY = to.height ?? (to.air ? this.flightAt(to) + 0.2 : this.surfaceAt(to) + 0.48);
       const fraction = Math.min(1, Math.max(0, (state.time - shell.fired) / duration));
       const append = (vertices, t) => vertices.push(
         THREE.MathUtils.lerp(startX, to.x, t),
-        THREE.MathUtils.lerp(startY, endY, t) + Math.sin(Math.PI * t) * (type === 'siege' ? 0.9 : 0.35),
+        bomb ? THREE.MathUtils.lerp(startY, endY, t * t) : THREE.MathUtils.lerp(startY, endY, t) + Math.sin(Math.PI * t) * (type === 'siege' ? 0.9 : 0.35),
         THREE.MathUtils.lerp(startZ, to.z, t),
       );
       append(heads, fraction);
       if (!this.seenShells.has(shell)) {
         this.seenShells.add(shell);
-        this.fx.muzzle(startX, startY, startZ, aim, type === 'siege' || type === 'frigate' ? 1.5 : type === 'vanguard' ? 1.15 : 0.8);
+        if (!bomb) this.fx.muzzle(startX, startY, startZ, aim, type === 'siege' || type === 'frigate' ? 1.5 : type === 'vanguard' ? 1.15 : 0.8);
       }
       if (fraction >= 1 && !shell.burst) {
         // Rendering-only flag: each shell bursts once when it lands.
         shell.burst = true;
-        const power = { siege: 0.85, frigate: 0.8, vanguard: 0.55, gunboat: 0.4 }[type] ?? 0.32;
-        this.fx.explosion(to.x, endY - 0.2, to.z, power, power > 0.5);
-        if (!this.world.isWater(to.x, to.z)) this.fx.dirt(to.x, endY - 0.35, to.z, power);
+        const power = { bomber: 1.15, siege: 0.85, frigate: 0.8, vanguard: 0.55, gunboat: 0.4 }[type] ?? 0.32;
+        this.fx.explosion(to.x, endY - 0.2, to.z, power, power > 0.5 && !to.air);
+        if (!to.air && !this.world.isWater(to.x, to.z)) this.fx.dirt(to.x, endY - 0.35, to.z, power);
       }
       if (fraction < 1) {
         append(trails, Math.max(0, fraction - 0.32));
@@ -1727,6 +1767,27 @@ export class WorldView {
     this.shellTrails.visible = Boolean(trails.length);
     if (heads.length) this.updateRouteLine(this.shellHeads, heads);
     if (trails.length) this.updateRouteLine(this.shellTrails, trails);
+  }
+
+  // Keeps aircraft at a steady height over rough ground, leans them into turns and spins their rotors.
+  poseAircraft(model, entity, moved, time) {
+    const ground = model.root.position.y;
+    const { visual } = model;
+    const { rotors } = visual.userData;
+    const ease = 1 - Math.exp(-this.frameSeconds * 1.8);
+    model.cruise = model.cruise === undefined ? ground : model.cruise + (ground - model.cruise) * ease;
+    model.climb = Math.min(1, model.climb + this.frameSeconds / 1.8);
+    const level = Math.max(model.cruise + FLIGHT_ALTITUDE, ground + 1.7) - ground;
+    const climb = model.climb * model.climb * (3 - 2 * model.climb);
+    model.altitude = 0.32 + (level - 0.32) * climb + Math.sin(time * 1.9 + entity.id * 1.7) * 0.07 * climb;
+    visual.position.y = model.ring.position.y = model.altitude;
+    model.roof = model.hull + model.altitude;
+    const settle = 1 - Math.exp(-this.frameSeconds * 6);
+    const turn = Math.atan2(Math.sin((entity.heading || 0) - visual.rotation.y), Math.cos((entity.heading || 0) - visual.rotation.y));
+    const lean = rotors ? 0.32 : 0.85;
+    visual.rotation.z += (THREE.MathUtils.clamp(-turn * 2.8, -lean, lean) - visual.rotation.z) * settle;
+    visual.rotation.x += ((rotors && moved > 0.004 ? 0.16 : 0) - visual.rotation.x) * settle;
+    if (rotors) for (const [index, rotor] of rotors.entries()) rotor.rotation.y = time * (index % 2 ? 31 : -31);
   }
 
   // A walking bob for soldiers and creatures, plus a small rock backwards when a rifle fires.
@@ -1748,15 +1809,19 @@ export class WorldView {
       model.fired = entity.fired;
       const definition = building ? BUILDINGS[entity.type] : UNITS[entity.type];
       const end = entity.shotTarget;
-      if (end && definition?.combat && !definition.combat.shell && time - entity.fired < 0.4) {
+      if (end && entity.kind === 'hive' && time - entity.fired < 0.4) {
+        fx.bolt([x, model.root.position.y + 2.2, z], [end.x, this.flightAt(end), end.z], '#a6ff7a', 0.16, 0.22);
+        fx.impact(end.x, this.flightAt(end), end.z, 0.8);
+      } else if (end && definition?.combat && !definition.combat.shell && time - entity.fired < 0.4) {
         const heading = Math.atan2(end.x - x, end.z - z);
         const reach = building ? 0.45 : 0.42;
-        const y = model.root.position.y + (building ? 1.43 : 0.55 * (UNITS[entity.type].scale ?? 1));
+        const y = model.root.position.y + (building ? entity.type === 'flak' ? 1.75 : 1.43 : model.altitude ?? 0.55 * (UNITS[entity.type].scale ?? 1));
         const from = [x + Math.sin(heading) * reach, y, z + Math.cos(heading) * reach];
-        const to = [end.x + (Math.random() - 0.5) * 0.3, end.height ?? this.surfaceAt(end) + 0.45, end.z + (Math.random() - 0.5) * 0.3];
+        const to = [end.x + (Math.random() - 0.5) * 0.3, end.height ?? (end.air ? this.flightAt(end) + 0.15 : this.surfaceAt(end) + 0.45), end.z + (Math.random() - 0.5) * 0.3];
         const heavy = building || entity.type === 'sentinel';
         fx.muzzle(...from, heading, building ? 0.75 : heavy ? 0.6 : 0.45);
         fx.bolt(from, to, building ? '#7fe4ff' : heavy ? '#8ec5ff' : '#ffc873', building ? 0.15 : heavy ? 0.11 : 0.075, 0.13);
+        if (entity.type === 'flak') fx.smoke(...to, 0.75, true);
         fx.impact(...to, building ? 1 : 0.6);
       }
     }
@@ -1787,6 +1852,7 @@ export class WorldView {
     const definition = UNITS[type];
     const y = this.surfaceAt({ x, z });
     if (!definition) this.fx.dirt(x, y, z, 1);
+    else if (definition.air) this.fx.explosion(x, y + FLIGHT_ALTITUDE, z, 0.7, false);
     else if (['infantry', 'sentinel'].includes(type)) {
       this.fx.impact(x, y + 0.5, z, 1.2);
       this.fx.dirt(x, y, z, 0.7);

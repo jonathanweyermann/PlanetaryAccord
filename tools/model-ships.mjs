@@ -1,4 +1,4 @@
-// Rebuild the packed runtime ship meshes from their Forma sources.
+// Rebuild the packed runtime ship and aircraft meshes from their Forma sources.
 // Run with forma-3d available to Node, or pass the path to its lib/index.mjs.
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -46,7 +46,7 @@ function pack({ name, origin, positions, colors, indices }) {
 }
 
 const ships = {};
-for (const type of ['cutter', 'transport', 'gunboat', 'frigate']) {
+for (const type of ['cutter', 'transport', 'gunboat', 'frigate', 'drone', 'interceptor', 'gunship', 'bomber']) {
   const session = engine.createSession();
   try {
     const code = await readFile(new URL(`${type}.forma`, models), 'utf8');

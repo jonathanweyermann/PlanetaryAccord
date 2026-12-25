@@ -2,7 +2,7 @@ import {
   addUnit, BIOMES, carriedUnits, freeBerths, orderBoard, orderUnload, DIFFICULTIES, BUILDINGS, CITADEL_SHIELD, COMMAND_TIERS, ORBITAL_SURVEY, RESEARCH, RESOURCES, UNITS, MAP_WIDTH, MAP_DEPTH, MAP_MIN_X, MAP_MAX_X, MAP_MIN_Z, MAP_MAX_Z,
   FOG_WIDTH, FOG_DEPTH,
   aimedWallSite, assistConstruction, availableConstructionDeposits, availableCrew, buildingLineSites, buildingSite, canAfford, canTravelAt, capacity, constructionFundingError, constructionMetalCommitted, createFog, distance,
-  hasConstructionAccess, highlightedMines, inSight, isBlueprint, isMilitary, maxBuildingHealth, orderFactionAttack,
+  hasConstructionAccess, highlightedMines, inSight, isAir, isBlueprint, isMilitary, maxBuildingHealth, orderFactionAttack,
   orbitalVision, orderBuilding, orderCitadelShield, orderCommandUpgrade, orderHarvestPatrol, orderResearch, orderRoverAssist, orderSurveySatellite, preferredConstructionBiome, productionDetails, queueTraining, recommendedConstructionDeposits, removeBuilding,
   setConverterRecipe, setProductionRepeat, ACCORD_HOLD_TIME, RANKS, formationSlots, orderAttackMove, orderHold, unitArmor, unitDamage, victoryProgress, setRallyPoint, setSurveyTarget, setUnitOrder, sightSources, surveyFaction, trainingQueue, trainingResourceError, trainingTime,
   territoryOwner, unitTask, updateFog, updateGame, wallStrokeSites,
@@ -31,7 +31,7 @@ const SIMULATION_STEP_MS = 40;
 const SIMULATION_TIMER_MS = 250;
 const ATTACK_MARKER_MS = 5000;
 const BUILD_ICONS = { command: 'home', mine: 'mine', solar: 'solar', habitat: 'habitat', farm: 'farm', bio: 'biomass',
-  wall: 'wall', shipyard: 'shipyard',
+  wall: 'wall', shipyard: 'shipyard', airfield: 'airfield', flak: 'flak',
   factory: 'factory', relay: 'radio', hydro: 'farm', tower: 'tower', crystalTap: 'crystal', geoTap: 'energy',
   foundry: 'factory', citadel: 'wall', fusion: 'energy', bastion: 'tower', uplink: 'radio', reclaimer: 'convert', synthesizer: 'convert' };
 const BUILD_TYPES = Object.keys(BUILDINGS).filter((type) => BUILDINGS[type].tier);
@@ -100,7 +100,7 @@ let contactsAnnounced = new Set();
 let toastTimer;
 
 const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
-const factoryNames = { factory: 'Combat Factories', foundry: 'Heavy Foundries', shipyard: 'Shipyards' };
+const factoryNames = { factory: 'Combat Factories', foundry: 'Heavy Foundries', shipyard: 'Shipyards', airfield: 'Airfields' };
 
 function unitStats(type, health, unit) {
   const definition = UNITS[type];
@@ -110,7 +110,8 @@ function unitStats(type, health, unit) {
   // A live unit shows its real figures, including rank and research bonuses.
   const damage = unit ? Math.round(unitDamage(game, unit)) : weapon.damage;
   const armor = unit ? Math.round((1 - unitArmor(game, unit)) * 100) : 0;
-  return `${hp} · ${damage} damage per shot · Range ${weapon.range}${armor ? ` · ${armor}% armor` : ''}`;
+  const layers = weapon.air === 'only' ? ' · Hits aircraft only' : weapon.air ? ' · Hits aircraft' : '';
+  return `${hp} · ${damage} damage per shot · Range ${weapon.range}${layers}${armor ? ` · ${armor}% armor` : ''}`;
 }
 
 function timeLabel(value) {
@@ -677,7 +678,7 @@ function openTechnologyTree() {
   $('tech-message').hidden = !currentProject;
   if (currentProject) $('tech-message').textContent = 'Close the technology tree to resume research.';
   const names = ['Landing', 'Frontier industry', 'Orbital program'];
-  const summaries = ['Workers, scouts, and low-cost defense.', 'Faster vehicles, tougher infantry, and advanced scouts.',
+  const summaries = ['Workers, scouts, and low-cost defense.', 'Faster vehicles, tougher infantry, ships, aircraft, and the flak to stop them.',
     'Frontline tanks, long-range siege guns, and wide-area reconnaissance.'];
   const seenUnits = new Set();
   $('tech-tree').innerHTML = names.map((name, index) => {
@@ -691,7 +692,7 @@ function openTechnologyTree() {
       }).join('');
     const cards = BUILD_TYPES.filter((type) => BUILDINGS[type].tier === tier).map((type) => {
       const definition = BUILDINGS[type];
-      const cardDetail = definition.trains && type !== 'shipyard'
+      const cardDetail = definition.trains && type !== 'shipyard' && type !== 'airfield'
         ? `Trains ${definition.trains.map((unit) => UNITS[unit].name).join(', ')}.` : definition.description;
       const recipes = Object.entries(definition.conversion ?? {}).map(([resource, recipe]) => `<p>${recipeFormula(resource, recipe)}</p>`).join('');
       return `<article class="tech-node"><h4>${icon(BUILD_ICONS[type])}${definition.name}</h4><p>${cardDetail}</p>${recipes}<div class="tech-cost">${techCost(definition.cost)}</div></article>`;
@@ -1337,8 +1338,8 @@ function entityUnder(clientX, clientY, candidates) {
       closest = pixels / radius;
     }
   }
-  // A Shipyard is far wider than the click circle, and its centre is the open slip between its hulls.
-  return entity ?? view.shipyardAt(clientX, clientY, candidates);
+  // Airfields and Shipyards are far wider than the click circle, and a Shipyard's centre is the open slip between its hulls.
+  return entity ?? view.wideSiteAt(clientX, clientY, candidates);
 }
 
 function issueOrder(point, append, terrainEvent) {
@@ -1353,10 +1354,10 @@ function issueOrder(point, append, terrainEvent) {
   if (!units.length) {
     let facilities = selectedTrainingBuildings();
     if (!facilities.length) { notice('Select a unit or a training facility to issue an order.', true); return; }
-    // In a mixed selection, water rallies the Shipyards and land rallies the rest.
+    // In a mixed selection, water rallies the Shipyards and land rallies the rest. Aircraft can gather over either.
     if (facilities.some((building) => building.type === 'shipyard')) {
       const water = game.world.isWater(point.x, point.z);
-      facilities = facilities.filter((building) => (building.type === 'shipyard') === water);
+      facilities = facilities.filter((building) => building.type === 'airfield' || (building.type === 'shipyard') === water);
       if (!facilities.length) {
         notice(water ? 'Set this rally point on land.' : 'Set the Shipyard rally point in water.', true);
         return;
@@ -1379,7 +1380,7 @@ function issueTerrainOrder(units, point, { clientX, clientY }, append) {
   if (point.citadelDeck?.factionId === game.country && units.some((unit) => ['infantry', 'sentinel'].includes(unit.type))) {
     return orderUnits(units, point, append);
   }
-  const passengers = units.filter((unit) => !UNITS[unit.type].naval);
+  const passengers = units.filter((unit) => !UNITS[unit.type].naval && !isAir(unit));
   if (passengers.length) {
     const transports = game.units.filter((unit) => UNITS[unit.type].hold && unit.health > 0);
     const ship = view.entityAtModel(clientX, clientY, transports) || entityUnder(clientX, clientY, transports);
@@ -1495,7 +1496,7 @@ function orderUnits(units, point, append, enemy) {
     && ((enemy && isMilitary(unit)) || canTravelAt(game.world, unit.type, point)));
   if (!eligible.length) {
     if (landing.length) return landingErrors.length < landing.length;
-    notice(game.world.isWater(point.x, point.z) ? 'Only ships and Construction Rovers can enter water. A Troop Transport carries other units across.'
+    notice(game.world.isWater(point.x, point.z) ? 'Only ships, aircraft, and Construction Rovers can cross water. A Troop Transport carries other units across.'
       : units.some((unit) => UNITS[unit.type].hold) ? 'This transport is empty. Select troops and right-click it to load them.' : 'Ships must stay in water.', true);
     return false;
   }

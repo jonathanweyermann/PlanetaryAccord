@@ -164,6 +164,8 @@ export function unitModel(type) {
   if (UNITS[type]?.combat?.shell) model.userData.turret = model.getObjectByName('turret');
   const wheels = model.children.filter((child) => child.name === 'wheel');
   if (wheels.length) model.userData.gear = { wheels };
+  const rotors = model.children.filter((child) => child.name === 'rotor');
+  if (rotors.length) model.userData.rotors = rotors;
   return model;
 }
 
@@ -217,9 +219,14 @@ export function fallenUnitModel(type) {
     delete body.userData.tail;
     delete body.userData.turret;
     const chassis = UNITS[type]?.model ?? type;
+    delete body.userData.rotors;
     if (chassis === 'infantry') body.rotation.x = Math.PI / 2;
     else if (chassis === 'reptile' || chassis === 'ancient') body.rotation.z = 1.1;
-    else {
+    else if (UNITS[type]?.air) {
+      // A crashed aircraft lies nearly flat, nose down.
+      body.rotation.set(0.12, 0, -0.17);
+      body.scale.y *= 0.7;
+    } else {
       body.rotation.z = -0.58;
       body.scale.y *= 0.57;
     }
@@ -494,6 +501,34 @@ function makeBuildingModel(type) {
     box(cyan, 0.43, 1.53, -0.29, 0.22, 0.12, 0.09, true);
     return group;
   }
+  if (type === 'airfield') {
+    // A marked landing deck in front, hangars and the control tower along the back edge.
+    casing(dark, 0, 0.08, 0, 4.9, 0.26, 4.5);
+    box('#48565c', 0, 0.225, 0.35, 4.6, 0.05, 3.5);
+    for (const x of [-1.18, 1.18]) {
+      drum(steel, x, 0.24, 0.62, 1.95, 0.05, 1.95);
+      drum('#39464c', x, 0.262, 0.62, 1.72, 0.05, 1.72);
+      box('#e8efe9', x - 0.26, 0.295, 0.62, 0.11, 0.02, 0.78);
+      box('#e8efe9', x + 0.26, 0.295, 0.62, 0.11, 0.02, 0.78);
+      box('#e8efe9', x, 0.295, 0.62, 0.46, 0.02, 0.11);
+      for (const [a, b] of [[-0.86, 0], [0.86, 0], [0, -0.86], [0, 0.86]]) box(cyan, x + a, 0.29, 0.62 + b, 0.1, 0.05, 0.1, true);
+    }
+    for (const x of [-2.2, -1.1, 0, 1.1, 2.2]) box(amber, x, 0.26, 2.02, 0.5, 0.03, 0.09);
+    for (const x of [-1.5, 0.12]) {
+      casing(shell, x, 0.72, -1.5, 1.45, 1.0, 1.35);
+      box(steel, x, 1.25, -1.5, 1.24, 0.11, 1.38);
+      box('#26343b', x, 0.62, -0.81, 1.1, 0.7, 0.05);
+      box(amber, x, 1.03, -0.79, 1.1, 0.07, 0.04, true);
+    }
+    casing(steel, 1.72, 0.95, -1.55, 0.72, 1.5, 0.72);
+    casing(dark, 1.72, 1.86, -1.55, 1.04, 0.44, 1.04);
+    box(cyan, 1.72, 1.88, -1.02, 0.8, 0.17, 0.04, true);
+    box(cyan, 1.19, 1.88, -1.55, 0.04, 0.17, 0.8, true);
+    box(shell, 1.72, 2.12, -1.55, 1.12, 0.1, 1.12);
+    drum(dark, 1.72, 2.42, -1.55, 0.07, 0.55, 0.07);
+    box(amber, 1.72, 2.72, -1.55, 0.1, 0.09, 0.1, true);
+    return group;
+  }
   if (type === 'wall') {
     casing('#293740', 0, 0.13, 0, 0.91, 0.27, WALL_LENGTH);
     casing('#526571', 0, 0.78, 0, 0.72, 1.21, WALL_LENGTH);
@@ -657,6 +692,20 @@ function makeBuildingModel(type) {
       primitive(group, 'fitting', '#9fa9aa', x, 1.43, 0.95, 0.21, 0.14, 0.21).rotation.x = Math.PI / 2;
     }
     box(amber, 0, 1.55, 0.06, 0.42, 0.06, 0.30, true);
+  } else if (type === 'flak') {
+    // Four long barrels raised toward the sky and a tracking dish behind them.
+    drum(steel, 0, 0.42, 0, 1.12, 0.62, 1.12);
+    drum(dark, 0, 0.78, 0, 0.86, 0.16, 0.86);
+    casing(shell, 0, 1.02, -0.08, 0.62, 0.42, 0.66);
+    for (const side of [-1, 1]) {
+      box(steel, side * 0.4, 1.1, 0.02, 0.16, 0.36, 0.44);
+      for (const lift of [0, 0.17]) {
+        primitive(group, 'fitting', dark, side * 0.42, 1.38 + lift, 0.42 - lift * 0.6, 0.1, 1.15, 0.1).rotation.x = 0.92;
+        primitive(group, 'fitting', '#9fa9aa', side * 0.42, 1.69 + lift, 0.83 - lift * 0.6, 0.15, 0.16, 0.15).rotation.x = 0.92;
+      }
+    }
+    primitive(group, 'drum', '#9fb4b8', 0, 1.5, -0.32, 0.5, 0.06, 0.5).rotation.x = 0.95;
+    box(amber, 0, 1.26, 0.2, 0.34, 0.06, 0.14, true);
   } else if (type === 'crystalTap') {
     drum('#706395', 0, 0.38, 0, 1.47, 0.51, 1.39);
     primitive(group, 'shard', '#ac8fdf', 0, 0.91, 0, 0.57, 1.07, 0.51).rotation.z = 0.12;
@@ -794,6 +843,23 @@ const RUNNING_GEAR = {
   siege: { x: 0.469, y: 0.225, radius: 0.118, width: 0.05, rows: roadWheels(0.70) },
 };
 
+// Spinning blades over the ducts of hovering aircraft: x, height, z and reach of each rotor.
+const ROTORS = {
+  drone: [[0.5, 0.25, 0.3, 0.15], [-0.5, 0.25, 0.3, 0.15], [0.5, 0.25, -0.28, 0.15], [-0.5, 0.25, -0.28, 0.15]],
+  gunship: [[0.76, 0.405, 0.02, 0.3], [-0.76, 0.405, 0.02, 0.3]],
+};
+
+function addRotors(group, type) {
+  for (const [x, y, z, reach] of ROTORS[type] ?? []) {
+    const rotor = new THREE.Group();
+    rotor.name = 'rotor';
+    rotor.position.set(x, y, z);
+    group.add(rotor);
+    primitive(rotor, 'box', '#c4cfca', 0, 0, 0, reach * 2, 0.018, reach * 0.28);
+    primitive(rotor, 'box', '#c4cfca', 0, 0, 0, reach * 0.28, 0.018, reach * 2);
+  }
+}
+
 function addRunningGear(group, type) {
   const gear = RUNNING_GEAR[type];
   if (!gear) return;
@@ -869,6 +935,7 @@ function makeUnitModel(type) {
       }
     }
     addRunningGear(group, type);
+    addRotors(group, type);
     group.scale.setScalar(UNITS[type]?.scale ?? (type === 'ancient' ? 1.64 : type === 'reptile' ? 1.3 : 1));
     return group;
   }
@@ -885,6 +952,15 @@ function makeUnitModel(type) {
     casing(steel, 0, 0.33, -0.12, size * 1.27, 0.16, size * 2.7);
     casing(shell, 0, 0.52, -size * 0.31, size * 0.83, 0.40, size * 1.04);
     box(cyan, 0, 0.53, size * 0.22, size * 0.54, 0.12, 0.035, true);
+    return group;
+  }
+  if (definition?.air) {
+    const size = definition.radius;
+    casing(shell, 0, 0.18, 0, size * 0.5, 0.26, size * 2);
+    box(steel, 0, 0.2, -size * 0.2, size * 2.6, 0.07, size * 0.6);
+    box(dark, 0, 0.34, -size * 0.8, 0.06, 0.28, 0.28);
+    box(cyan, 0, 0.32, size * 0.5, size * 0.3, 0.08, 0.2, true);
+    addRotors(group, type);
     return group;
   }
   const chassis = definition?.model ?? type;

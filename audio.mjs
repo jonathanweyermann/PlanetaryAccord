@@ -17,7 +17,9 @@ const COMBAT_BURST_SECONDS = 0.16;
 const RIFLE_SOUND = { tone: [192, 70, 0.09], noise: [2300, 0.066] };
 const PULSE_SOUND = { tone: [510, 127, 0.15], noise: [1360, 0.084] };
 const HEAVY_SOUND = { tone: [176, 55, 0.24], noise: [730, 0.17] };
-const WEAPON_SOUNDS = { infantry: RIFLE_SOUND, sentinel: RIFLE_SOUND, siege: HEAVY_SOUND, vanguard: HEAVY_SOUND, bastion: HEAVY_SOUND };
+const FLAK_SOUND = { tone: [330, 92, 0.10], noise: [1750, 0.13] };
+const BOMB_SOUND = { tone: [640, 190, 0.40], noise: [420, 0.12] };
+const WEAPON_SOUNDS = { interceptor: RIFLE_SOUND, gunship: RIFLE_SOUND, flak: FLAK_SOUND, bomber: BOMB_SOUND, infantry: RIFLE_SOUND, sentinel: RIFLE_SOUND, siege: HEAVY_SOUND, vanguard: HEAVY_SOUND, bastion: HEAVY_SOUND };
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 class GameAudio {

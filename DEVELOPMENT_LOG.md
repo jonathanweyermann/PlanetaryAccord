@@ -309,3 +309,32 @@ In five AI matches the old fleets fired no shots at ships at all. They were hand
 Measured on eight maps with a forced war at minute 17 and seven minutes of fighting: 0–205 shots at ships per map, battles in seven of eight, 33 troops landed on three maps, 38 lost with their ships. Armies at minute 17 are about 4% smaller than before.
 
 Known limits: escorts do not turn back for a transport that falls behind, damaged ships only repair with the field repair research, and squadrons rarely shell the coast because few structures stand near water.
+
+## 2026-12-25 — Air layer: aircraft, Airfields and flak
+
+Modelled on Supreme Commander and Warcraft II rather than Warcraft III: aircraft are fast and hit hard, but they are fragile, and most ground units simply cannot shoot at them.
+
+### What is new
+- **Airfield** (tier 2, B then I) trains four aircraft and repairs damaged ones that wait beside it.
+  - **Survey Drone** (60 HP): unarmed scout. It moved here from the Heavy Foundry and now really flies.
+  - **Interceptor** (75 HP): fixed forward guns, hits aircraft only.
+  - **Gunship** (125 HP): hovers over workers, siege guns and tanks. Barely scratches structures.
+  - **Strike Bomber** (95 HP): bombing runs against structures and ships.
+- **Flak Turret** (tier 2, B then K) hits aircraft only, at range 14.
+- **Who can hit aircraft:** Flak Turret, Interceptor, Sentinel (strong), Infantry (weak), Patrol Gunboat, Command Center. Skirmishers, Vanguards, Siege Crawlers, Frigates, Defense Towers and Bastions cannot. Alien hives spit acid at aircraft that come close.
+- Aircraft ignore terrain, water, walls and ground units. Interceptors and bombers have a turning circle and sweep over their target; Gunships and drones hover. They may cross a closed border on the way somewhere else.
+- Rivals build Airfields, scramble Interceptors, send strikes at what is left without air defense, call strikes off when flak turns up, bring damaged planes home, and build flak once a neighbour has combat aircraft.
+- Four Forma models with spinning rotors, banking, shadows, take-off, falling bombs, flak bursts and crashes.
+
+### Balance (simulated)
+| Raid on a Combat Factory | no flak | 1 flak | 2 flak | 3 flak |
+|---|---|---|---|---|
+| 3 bombers | razed, 0 lost | razed, 1 lost | holds, all lost | holds, all lost |
+| 5 bombers | razed, 0 lost | razed, 1 lost | razed, 2 lost | holds, all lost |
+
+Two Gunships beat two Vanguards, Skirmishers or Siege Crawlers without a loss, and lose to two Sentinels at less than half their cost.
+
+### Verified
+- 12 new tests in `air.test.mjs`; the full suite passes.
+- Eight simulated matches with a forced war at minute 11: 28 air strikes in 7 of them. Six matches against the previous code: army sizes stayed similar.
+- In the browser: building, training, selecting, attacking, flak fire and crashes, without console messages.
