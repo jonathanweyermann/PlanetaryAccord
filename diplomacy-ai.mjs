@@ -68,6 +68,13 @@ export function intrusionScore(diplomacy, attacker, defender) {
     - history.demands * 8 - (history.withdrawals ?? 0) * 7 - Math.min(history.trades ?? 0, 5) * (2 + p.trust * 3) - diplomacy.warCount(attacker) * 25;
 }
 
+// A fleet at sea is a stake in the war: its commanders want to see it arrive first.
+const EXPEDITION_PATIENCE = 420;
+function expedition(diplomacy, pair, id) {
+  return pair.state === STANCE.WAR && diplomacy.time - (pair.warSince ?? diplomacy.time) < EXPEDITION_PATIENCE
+    && Boolean(diplomacy.rules.expedition?.(id, pair.factions.find((other) => other !== id)));
+}
+
 export function evaluatePeaceOffer(diplomacy, offer) {
   const { from, to, offered, requested, duration } = offer;
   const pair = diplomacy.between(from, to);
@@ -95,6 +102,7 @@ export function evaluatePeaceOffer(diplomacy, offer) {
     + history.agreements * personality.trust * 3 - history.treatyViolations * 16
     - Math.max(0, history.incursions - 1) * 5 - (threat && payValue > receiveValue ? 6 : 0)
     + bound((duration - diplomacy.config.ceasefireDuration) / 160, -4, 6) * (1 - personality.aggression * 1.5)
+    - (expedition(diplomacy, pair, to) ? 18 : 0)
     + (pair.state === STANCE.WAR ? Math.min(25, (diplomacy.time - (pair.warSince ?? diplomacy.time)) / 18) : 0);
   if (score >= 23) return { accepted: true, reason: net >= 30 ? 'The offered resources make peace worthwhile.' : 'The faction sees more value in peace.' };
   const reason = payValue > receiveValue * 1.25 && payValue >= 15 ? 'The requested payment is too costly.'
@@ -295,6 +303,8 @@ export function advanceDiplomaticAI(diplomacy) {
         const other = diplomacy.factions.get(pair.factions.find((candidate) => candidate !== id));
         if (faction.controller !== 'ai') continue;
         const urgent = collapsing(id);
+        // Nobody sues for peace while their own ships are still on the way, unless it drags on or home is falling.
+        if (!urgent && expedition(diplomacy, pair, id)) { pair.lastOverture = diplomacy.time - 100; continue; }
         // War weariness: a war that drags on builds pressure to negotiate.
         const weariness = Math.min(30, (diplomacy.time - (pair.warSince ?? diplomacy.time)) / 15);
         const peacePressure = faction.personality.diplomacy * 30 - advantage(diplomacy, id, other.country) * 15

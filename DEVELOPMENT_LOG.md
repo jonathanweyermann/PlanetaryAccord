@@ -293,3 +293,19 @@ Five AI colonies, including one in the player's seat, played whole matches in a 
 ### Known limits
 - Only colonies with a Shipyard use transports, which mostly means warlike ones. They do not start wars by sea, escort their transports, or aim for lightly defended beaches.
 - AI Gunboats and Frigates still seldom reach their targets. That problem is older than this change.
+
+## 2026-12-25 — Rivals fight at sea
+
+In five AI matches the old fleets fired no shots at ships at all. They were handled like the army: sent after single soldiers hundreds of units away, refused passage through neutral waters, and often built on ponds with no way out. Usually only one colony owned any warships.
+
+- Warships have their own planner (`planNavy`): meet raiders in home waters, escort convoys, and sail as one squadron at one speed against enemy ships, Shipyards and coastal structures. They break off when outgunned and wait for each other when a stronger squadron is outside.
+- Shipyards of AI colonies go on the widest sea within reach of home (`harborSite`), and colonies answer a neighbour's warships with their own.
+- Landings: rivals want to be about level at sea first (bold leaders accept worse odds), pick a structure away from towers, send escorts ahead of the transports and turn back when the way is lost.
+- With no road to a rival, a colony can open a border dispute with warships off its coast.
+- Colonies do not sue for peace in the first seven minutes of a war while their own ships are still on the way.
+- Rule change for everyone: warships may pass through foreign waters on the way to somewhere else. Stopping there is still a border incident, and a border closed by a ceasefire stays closed.
+- The army plans without counting ships, and an enemy ship offshore no longer pins it down.
+
+Measured on eight maps with a forced war at minute 17 and seven minutes of fighting: 0–205 shots at ships per map, battles in seven of eight, 33 troops landed on three maps, 38 lost with their ships. Armies at minute 17 are about 4% smaller than before.
+
+Known limits: escorts do not turn back for a transport that falls behind, damaged ships only repair with the field repair research, and squadrons rarely shell the coast because few structures stand near water.
